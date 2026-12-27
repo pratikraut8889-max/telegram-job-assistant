@@ -33,16 +33,18 @@ The current CI runs Python compilation and pytest. At the time this plan was add
 
 ### Stage 1 — Durable Telegram collection and recovery
 
-- [ ] Persist each original Telegram message to SQLite before calling Groq.
-- [ ] Enforce message-level idempotency using normalized channel identity + Telegram message ID.
-- [ ] Add a durable processing queue with pending, processing, retry, processed, ignored, and dead-letter states.
-- [ ] Track attempts, next retry time, last error, and processed time.
-- [ ] Recover in-flight work after a process crash.
-- [ ] Maintain a per-channel last-completed-scan message ID. Commit the checkpoint only after the entire channel scan completes successfully.
-- [ ] On later runs, resume with Telethon history reads newer than the checkpoint; retain an initial configurable backfill window.
-- [ ] Register event handlers before calling Telethon catch-up so missed updates can be captured.
-- [ ] Add bounded queue processing, flood-wait handling, and operational logs.
-- [ ] Keep the original text, channel, message ID, message timestamp, and a source link wherever possible.
+**Implementation status:** Initial durable collector and retry queue are implemented. Release gates below remain open until the integration/failure scenarios have been run against Telegram and Groq.
+
+- [x] Persist each original Telegram message to SQLite before calling Groq.
+- [x] Enforce message-level idempotency using normalized channel identity + Telegram message ID.
+- [x] Add a durable processing queue with pending, processing, retry, processed, ignored, and dead-letter states.
+- [x] Track attempts, next retry time, last error, and processed time.
+- [x] Recover in-flight work after a process crash by making interrupted processing records retryable.
+- [x] Maintain a per-channel last-completed-scan message ID. Commit the checkpoint only after the entire channel scan completes successfully.
+- [x] On later runs, resume with Telethon history reads newer than the checkpoint; retain the initial 48-hour backfill window.
+- [x] Register event handlers before calling Telethon catch-up so missed updates can be captured.
+- [x] Add a bounded queue worker, retry backoff, flood-wait handling, and operational logs.
+- [x] Keep the original text, channel, message ID, message timestamp, and a Telegram source link for public channels.
 
 **Release gates:**
 - Stop the app during backfill, restart it, and confirm the scan resumes without missing captured messages.

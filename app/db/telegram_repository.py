@@ -203,6 +203,7 @@ class TelegramIngestionRepository:
                 checkpoint = TelegramChannelCheckpoint(
                     source_channel=source_channel,
                     last_message_id=max(0, int(last_message_id)),
+                    last_completed_scan_at=utc_now(),
                 )
                 session.add(checkpoint)
             else:

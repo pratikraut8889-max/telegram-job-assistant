@@ -2,12 +2,17 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
+from urllib.parse import urljoin
 
 import httpx
 from bs4 import BeautifulSoup
 from tenacity import retry, stop_after_attempt, wait_exponential
 
+from app.enrichment.url_safety import UnsafeURL, validate_public_http_url
+
 logger = logging.getLogger(__name__)
+
+REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 
 
 @dataclass
@@ -20,12 +25,12 @@ class PageData:
 
 
 class WebScraper:
-    """Fetch and extract useful information from web pages."""
+    """Fetch public HTML pages with URL and redirect destination checks."""
 
     def __init__(self) -> None:
         self.client = httpx.Client(
             timeout=20,
-            follow_redirects=True,
+            follow_redirects=False,
             headers={
                 "User-Agent": (
                     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -40,6 +45,28 @@ class WebScraper:
             },
         )
 
+    def _get_checked_response(self, url: str) -> httpx.Response | None:
+        current_url = url
+        for redirect_number in range(6):
+            validate_public_http_url(current_url)
+            response = self.client.get(current_url)
+
+            if response.status_code not in REDIRECT_STATUSES:
+                return response
+
+            location = response.headers.get("location")
+            response.close()
+            if not location:
+                return None
+            if redirect_number == 5:
+                logger.warning("Redirect limit exceeded while fetching %s", url)
+                return None
+
+            # Validate the next destination before making the next request.
+            current_url = urljoin(current_url, location)
+
+        return None
+
     @retry(
         stop=stop_after_attempt(3),
         wait=wait_exponential(multiplier=1, min=1, max=8),
@@ -48,7 +75,10 @@ class WebScraper:
     def fetch(self, url: str) -> PageData | None:
         logger.info("Fetching page: %s", url)
         try:
-            response = self.client.get(url)
+            response = self._get_checked_response(url)
+            if response is None:
+                return None
+
             if response.status_code in {401, 403, 406, 429}:
                 logger.warning(
                     "Website blocked request: status=%s url=%s",
@@ -56,6 +86,7 @@ class WebScraper:
                     url,
                 )
                 return None
+
             response.raise_for_status()
             content_type = response.headers.get("content-type", "").lower()
             if content_type and "html" not in content_type:
@@ -87,6 +118,9 @@ class WebScraper:
                 links=links,
                 link_texts=link_texts,
             )
+        except UnsafeURL as exc:
+            logger.warning("Blocked unsafe enrichment URL: url=%s reason=%s", url, exc)
+            return None
         except httpx.HTTPStatusError as exc:
             logger.warning("HTTP error while fetching %s: %s", url, exc)
             return None

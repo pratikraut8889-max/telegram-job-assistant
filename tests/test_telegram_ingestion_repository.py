@@ -38,6 +38,8 @@ def test_capture_is_idempotent_by_channel_and_message_id(monkeypatch):
 
 def test_failed_message_remains_retryable_then_moves_to_dead_letter(monkeypatch):
     repository, factory = make_repository(monkeypatch)
+    clock = [datetime(2026, 1, 1, tzinfo=timezone.utc)]
+    monkeypatch.setattr(telegram_repository_module, "utc_now", lambda: clock[0])
     repository.capture_message(
         "channel",
         42,
@@ -45,17 +47,13 @@ def test_failed_message_remains_retryable_then_moves_to_dead_letter(monkeypatch)
         datetime.now(timezone.utc),
     )
 
-    records = repository.get_due_messages()
-    assert len(records) == 1
-    record_id = records[0].id
-
+    record_id = repository.get_due_messages()[0].id
     assert repository.mark_processing(record_id)
     assert repository.mark_retry(record_id, "Groq temporarily unavailable", max_attempts=2) == TelegramMessageStatus.RETRY
 
-    retry_records = repository.get_due_messages()
-    assert len(retry_records) == 1
-    assert retry_records[0].id == record_id
-
+    # Backoff is applied instead of hot-looping a rate-limited provider.
+    assert repository.get_due_messages() == []
+    clock[0] += __import__("datetime").timedelta(seconds=16)
     assert repository.mark_processing(record_id)
     assert repository.mark_retry(record_id, "Groq still unavailable", max_attempts=2) == TelegramMessageStatus.DEAD_LETTER
 

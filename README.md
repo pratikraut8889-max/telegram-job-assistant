@@ -4,7 +4,7 @@ A local-first job inbox that reads job posts from configured Telegram channels, 
 
 ## Workflow
 
-1. The Telegram listener backfills the previous 48 hours, then watches configured channels for new posts.
+1. The Telegram listener durably captures source posts in SQLite, runs an initial 48-hour backfill, then resumes from per-channel message checkpoints and watches for new posts. Groq extraction runs from a retryable queue.
 2. Groq parses likely job postings. Duplicates are ignored using a deterministic job identifier.
 3. Every saved job is written to SQLite and upserted into \`data/jobs.csv\`. SQLite is the source of truth; CSV is a local export.
 4. The Streamlit dashboard shows the complete job inbox and the original Telegram post.
@@ -64,6 +64,12 @@ streamlit run .\app\dashboard.py
 \`\`\`
 
 Open the local URL printed by Streamlit (normally \`http://localhost:8501\`).
+
+## Telegram collection recovery
+
+The collector stores a source message (channel, Telegram message ID, text, timestamp, and source link) before extraction. A per-channel checkpoint advances only after a complete history scan. Later starts read messages newer than that checkpoint. Queue entries use bounded exponential retry and a dead-letter state after the configured attempt limit. Interrupted `processing` entries are made retryable at startup. Configure `TELEGRAM_QUEUE_POLL_SECONDS`, `TELEGRAM_QUEUE_BATCH_SIZE`, and `TELEGRAM_MESSAGE_MAX_ATTEMPTS` in `.env` when you need to tune local throughput.
+
+The initial backfill window remains 48 hours. Once a channel has a completed checkpoint, subsequent scans resume by Telegram message ID so an outage longer than 48 hours can still be recovered from the last checkpoint (subject to Telegram history still being available to the account).
 
 ## Inbox cleanup
 
