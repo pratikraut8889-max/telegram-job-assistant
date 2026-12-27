@@ -21,7 +21,16 @@ pip install -r requirements.txt
 Copy-Item .env.example .env
 \`\`\`
 
-Edit \`.env\` with Telegram API credentials, Groq API key, SMTP credentials, channel names, and your preferred local data paths. Never paste credentials into source files or commit \`.env\`.
+Edit \`.env\` with Telegram API credentials, your Telegram account phone number, Groq API key, SMTP credentials, and channel names. Keep credentials out of source files and Git.
+
+Telegram settings:
+- \`TELEGRAM_API_ID\` and \`TELEGRAM_API_HASH\` identify your Telegram API application.
+- \`TELEGRAM_PHONE\` supplies your account number for the first login, in international format (for example, \`+91...\`).
+- \`TELEGRAM_SESSION_NAME\` defaults to \`data/telegram_session\`. The client resolves relative session paths from the project root so the same session is reused even when launched from a different working directory.
+
+On the first login of a new session, Telegram still sends a one-time verification code. Enter that code in the terminal; it should not be put in \`.env\`. If you use Telegram two-step verification, Telethon may also ask for that password. Once authorized, the local \`data/telegram_session.session\` file is reused and phone/code prompts should stop.
+
+If you moved or cloned the project into a new folder and already authorized it elsewhere, either copy your old \`telegram_session.session\` file into the new project's \`data/\` directory (while the app is stopped), or authorize once in the new location. Never commit or share this session file; it grants access to your Telegram account.
 
 ## Run
 

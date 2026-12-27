@@ -24,10 +24,11 @@ class Settings(BaseSettings):
     timezone: str = "Asia/Kolkata"
     database_url: str = "sqlite:///./data/app.db"
 
-    # Telegram. Empty defaults keep imports/test discovery possible;
-    # the Telegram client validates these before connecting.
+    # Telegram user-account login. API ID/hash identify the Telegram app;
+    # TELEGRAM_PHONE identifies the account used for first-time sign-in.
     telegram_api_id: int = 0
     telegram_api_hash: str = ""
+    telegram_phone: str = ""
     telegram_session_name: str = "data/telegram_session"
     telegram_channels: str = ""
     backfill_delay_seconds: float = Field(default=3.0, ge=0)
