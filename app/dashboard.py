@@ -327,7 +327,8 @@ with tab_inbox:
                             with st.spinner("Checking job details and searching official company careers links..."):
                                 success = service.enrich(job_record)
                             if success:
-                                st.success("Enrichment finished. Review any email and company links before applying.")
+                                st.session_state.pop("email_preview_body", None)
+                                st.success("Enrichment finished. Review the recruiter and employer candidates, confirm the company, then generate a fresh email draft.")
                             else:
                                 st.warning("Could not enrich this job. Existing job details have been retained.")
                             st.rerun()
