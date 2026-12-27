@@ -7,6 +7,7 @@ from app.db.models import JobStatus
 from app.enrichment.company_links import OfficialCompanyLinkFinder
 from app.enrichment.contact_finder import choose_best_email, extract_emails
 from app.enrichment.scraper import WebScraper
+from app.enrichment.recruiter_lookup import RecruiterLookup
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +26,7 @@ class JobEnrichmentService:
         self.job_repository = job_repository
         self.scraper = WebScraper()
         self.company_link_finder = OfficialCompanyLinkFinder(scraper=self.scraper)
+        self.recruiter_lookup = RecruiterLookup()
 
     @staticmethod
     def _domain_from_email(email: str | None) -> str | None:
@@ -60,6 +62,10 @@ class JobEnrichmentService:
         discovered_url = job.application_url
         discovered_website = getattr(job, "company_website_url", None)
         discovered_careers = getattr(job, "careers_url", None)
+        recruiter_name = getattr(job, "recruiter_name", None)
+        recruiter_linkedin_url = getattr(job, "recruiter_linkedin_url", None)
+        recruiter_company_candidate = getattr(job, "recruiter_company_candidate", None)
+        recruiter_profile_source_url = getattr(job, "recruiter_profile_source_url", None)
 
         logger.info(
             "Starting selected-job enrichment: id=%s role=%s company=%s",
@@ -107,6 +113,15 @@ class JobEnrichmentService:
                 discovered_careers = discovered_careers or official_links.careers_url
                 discovered_domain = discovered_domain or official_links.company_domain
 
+            # Search public professional results when an email exists but company is missing.
+            # Keep the result as an unverified candidate; never silently assert identity.
+            if discovered_email and not job.company_name:
+                profile = self.recruiter_lookup.find(discovered_email)
+                recruiter_name = recruiter_name or profile.recruiter_name
+                recruiter_linkedin_url = recruiter_linkedin_url or profile.linkedin_url
+                recruiter_company_candidate = recruiter_company_candidate or profile.company_candidate
+                recruiter_profile_source_url = recruiter_profile_source_url or profile.source_url
+
             updated = self.job_repository.update(
                 job.id,
                 application_email=discovered_email,
@@ -114,6 +129,10 @@ class JobEnrichmentService:
                 application_url=discovered_url,
                 company_website_url=discovered_website,
                 careers_url=discovered_careers,
+                recruiter_name=recruiter_name,
+                recruiter_linkedin_url=recruiter_linkedin_url,
+                recruiter_company_candidate=recruiter_company_candidate,
+                recruiter_profile_source_url=recruiter_profile_source_url,
                 status=JobStatus.ENRICHED,
                 failure_reason=None,
             )

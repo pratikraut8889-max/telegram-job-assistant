@@ -38,10 +38,13 @@ class ManualApplicationService:
         job = self.job_repository.get_by_id(job_id)
         if job is None:
             raise LookupError("Job not found.")
-        if not job.company_name:
-            raise ValueError("Company name is missing; the email cannot be generated accurately.")
         composer = EmailComposer()
-        return composer.compose(company_name=job.company_name, role=job.role, skills=job.required_skills)
+        return composer.compose(
+            company_name=job.company_name or job.recruiter_company_candidate,
+            role=job.role,
+            skills=job.required_skills,
+            recruiter_name=job.recruiter_name,
+        )
 
     def send_now(
         self,
@@ -57,8 +60,8 @@ class ManualApplicationService:
         recipient = (recipient_email or "").strip()
         if not EMAIL_RE.fullmatch(recipient):
             return ManualApplicationResult("rejected", "Enter a valid recruiter/application email address.")
-        if not job.company_name:
-            return ManualApplicationResult("rejected", "Company name is missing.")
+        if not job.company_name and not job.recruiter_company_candidate:
+            return ManualApplicationResult("rejected", "Company is not verified yet. Review the recruiter/company search results or add the company name before sending.")
         if not body or not body.strip():
             return ManualApplicationResult("rejected", "Generate and review an email before sending.")
 
@@ -79,7 +82,7 @@ class ManualApplicationService:
         attempt = self.application_repository.create(
             ApplicationAttempt(
                 job_id=job.id,
-                company_name=job.company_name,
+                company_name=job.company_name or job.recruiter_company_candidate or "Unverified company",
                 role=job.role,
                 recipient_email=recipient,
                 status=ApplicationStatus.SENDING,

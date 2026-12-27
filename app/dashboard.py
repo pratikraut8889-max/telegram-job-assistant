@@ -45,6 +45,7 @@ def load_jobs() -> pd.DataFrame:
             id, job_id, company_name, role, required_skills,
             experience_level, application_email, application_url,
             company_domain, company_website_url, careers_url,
+            recruiter_name, recruiter_linkedin_url, recruiter_company_candidate, recruiter_profile_source_url,
             source_channel, source_message_id, source_text,
             status, failure_reason, created_at, updated_at
         FROM jobs
@@ -250,6 +251,15 @@ with tab_inbox:
                 st.write(f"**Source channel:** {readable(selected['source_channel'])}")
                 st.write(f"**Application email:** {readable(selected['application_email'])}")
                 st.write(f"**Company domain:** {readable(selected['company_domain'])}")
+                st.write(f"**Recruiter:** {readable(selected['recruiter_name'])}")
+                st.write(f"**Company candidate from recruiter email:** {readable(selected['recruiter_company_candidate'])}")
+                recruiter_link = readable(selected["recruiter_linkedin_url"])
+                if recruiter_link != "Not provided":
+                    st.link_button("Open recruiter LinkedIn profile candidate", recruiter_link)
+                    st.caption("Found from a public search for the recruiter email. Verify the profile and employer before using it.")
+                recruiter_source = readable(selected["recruiter_profile_source_url"])
+                if recruiter_source != "Not provided":
+                    st.link_button("Open recruiter search evidence", recruiter_source)
 
                 application_url = readable(selected["application_url"])
                 if application_url != "Not provided" and application_url.startswith(("https://", "http://")):
