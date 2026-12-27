@@ -100,12 +100,9 @@ class Settings(BaseSettings):
 
     @property
     def groq_model_list(self) -> list[str]:
-        configured_models = (
-            self.groq_models
-            if self.groq_models.strip()
-            else self.groq_model
-        )
-        return _split_csv_values(configured_models, self.groq_fallback_models)
+        if self.groq_models.strip():
+            return _split_csv_values(self.groq_models)
+        return _split_csv_values(self.groq_model, self.groq_fallback_models)
 
     @property
     def telegram_channel_list(self) -> list[str]:
@@ -122,3 +119,4 @@ def get_settings() -> Settings:
 
 
 settings = get_settings()
+
