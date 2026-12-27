@@ -80,6 +80,26 @@ class JobRepository:
             self._sync_csv(job)
             return job
 
+    def archive(self, job_id: int) -> Job | None:
+        """Hide an unused job from the active inbox without deleting its history."""
+        job = self.get_by_id(job_id)
+        if job is None:
+            return None
+        if job.status == JobStatus.APPLIED:
+            raise ValueError("Applied jobs cannot be archived; keep their application history visible.")
+        if job.status == JobStatus.ARCHIVED:
+            return job
+        return self.update(job_id, status=JobStatus.ARCHIVED)
+
+    def restore(self, job_id: int) -> Job | None:
+        """Restore an archived job to the review queue."""
+        job = self.get_by_id(job_id)
+        if job is None:
+            return None
+        if job.status != JobStatus.ARCHIVED:
+            return job
+        return self.update(job_id, status=JobStatus.PENDING)
+
     def mark_enriched(self, job_id: int) -> Job | None:
         return self.update(job_id, status=JobStatus.ENRICHED, failure_reason=None)
 

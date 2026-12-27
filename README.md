@@ -21,9 +21,26 @@ pip install -r requirements.txt
 Copy-Item .env.example .env
 \`\`\`
 
-Edit \`.env\` with Telegram API credentials, your Telegram account phone number, Groq API key, SMTP credentials, and channel names. Keep credentials out of source files and Git.
+Edit \`.env\` with Telegram API credentials, your Telegram account phone number, Groq API key(s), SMTP credentials, and channel names. Keep credentials out of source files and Git.
 
-Telegram settings:
+### Multiple Groq keys and models
+
+The app accepts multiple keys in one comma-separated setting:
+
+\`\`\`env
+GROQ_API_KEY=your_key_1,your_key_2,your_key_3
+GROQ_MODEL=openai/gpt-oss-20b
+GROQ_FALLBACK_MODELS=openai/gpt-oss-120b
+\`\`\`
+
+You can alternatively use \`GROQ_API_KEYS\` for another comma-separated list, or use \`GROQ_MODELS\` to provide the complete ordered model list. The same shared key/model manager is used for job extraction and email drafting.
+
+Groq does not expose a reliable per-key quota balance that can be checked without making a request. After a real inference request, the manager reads the rate-limit headers (remaining requests/tokens and reset times), prefers combinations with observed headroom on later calls, and fails over when a key/model returns a rate limit or availability error. It does not send extra probe requests just to discover quota. The latest limits for the selected project and model are available in the Groq Console.
+
+Important: Groq documents rate limits at the organization/project level, not per API key. Multiple keys in the same project do not multiply that project's free quota. Add keys from genuinely separate projects/accounts only where permitted by Groq's terms; this fallback is for resilience and quota-aware selection, not to bypass provider limits. Verify current model IDs and free-tier limits in the Groq Console before changing model settings.
+
+### Telegram settings
+
 - \`TELEGRAM_API_ID\` and \`TELEGRAM_API_HASH\` identify your Telegram API application.
 - \`TELEGRAM_PHONE\` supplies your account number for the first login, in international format (for example, \`+91...\`).
 - \`TELEGRAM_SESSION_NAME\` defaults to \`data/telegram_session\`. The client resolves relative session paths from the project root so the same session is reused even when launched from a different working directory.
@@ -47,6 +64,12 @@ streamlit run .\app\dashboard.py
 \`\`\`
 
 Open the local URL printed by Streamlit (normally \`http://localhost:8501\`).
+
+## Inbox cleanup
+
+Use **Archive this job** in the selected-job panel to remove an irrelevant or expired post from the default active inbox. Archiving is reversible, keeps the row in SQLite and the CSV history, and keeps the deterministic duplicate record so Telegram backfills do not add the same post again. Select the **ARCHIVED** status filter to restore it.
+
+The app cannot generally delete posts published by other Telegram channels. Telegram deletion is controlled by the channel's ownership/admin permissions; being a subscriber is not enough. The archive action only changes your local job inbox and does not alter the original Telegram post.
 
 ## Email safety
 

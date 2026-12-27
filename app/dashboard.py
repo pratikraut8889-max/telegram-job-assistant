@@ -14,6 +14,7 @@ from sqlalchemy import create_engine, text
 
 from app.config import settings
 from app.db.database import initialize_database
+from app.db.models import JobStatus
 from app.db.repository import JobRepository
 from app.enrichment.service import JobEnrichmentService
 from app.services.manual_application_service import ManualApplicationService
@@ -142,7 +143,8 @@ with tab_inbox:
     else:
         search_text = st.text_input("Search company, role, skill, or channel")
         statuses = sorted(jobs["status"].fillna("PENDING").astype(str).str.upper().unique().tolist())
-        selected_statuses = st.multiselect("Filter by status", statuses, default=statuses)
+        default_statuses = [status for status in statuses if status != "ARCHIVED"] or statuses
+        selected_statuses = st.multiselect("Filter by status", statuses, default=default_statuses)
 
         visible = jobs.copy()
         visible["status_display"] = visible["status"].astype(str).str.upper()
@@ -193,6 +195,7 @@ with tab_inbox:
             key="selected_job_id",
         )
         selected = jobs.loc[jobs["id"] == selected_id].iloc[0]
+        selected_status = readable(selected["status"]).upper()
 
         left, right = st.columns([2, 1])
         with left:
@@ -200,7 +203,7 @@ with tab_inbox:
             st.write(f"**Company:** {readable(selected['company_name'])}")
             st.write(f"**Skills:** {readable(selected['required_skills'])}")
             st.write(f"**Experience:** {readable(selected['experience_level'])}")
-            st.write(f"**Status:** {readable(selected['status']).upper()}")
+            st.write(f"**Status:** {selected_status}")
             st.write(f"**Source channel:** {readable(selected['source_channel'])}")
             st.write(f"**Application email:** {readable(selected['application_email'])}")
             st.write(f"**Company domain:** {readable(selected['company_domain'])}")
@@ -214,6 +217,31 @@ with tab_inbox:
         with st.expander("Original Telegram post", expanded=True):
             source_text = readable(selected["source_text"])
             st.text(source_text if source_text != "Not provided" else "Original post text was not stored for this record.")
+
+        with st.expander("Archive / restore this job"):
+            if selected_status == "ARCHIVED":
+                st.caption("This job is hidden from the inbox by default. Restore it to make it visible in the review queue again.")
+                if st.button("↩️ Restore this job", key=f"restore_{selected_id}"):
+                    try:
+                        JobRepository().restore(int(selected_id))
+                        st.success("Job restored to the review queue.")
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(f"Could not restore this job: {exc}")
+            elif selected_status == "APPLIED":
+                st.info("This job has a recorded application and is kept visible for application history.")
+            else:
+                st.caption(
+                    "Archiving removes this job from the default active-inbox view, but keeps the local SQLite/CSV record. "
+                    "The duplicate check will continue to recognize it during future Telegram backfills."
+                )
+                if st.button("📥 Archive this job", key=f"archive_{selected_id}"):
+                    try:
+                        JobRepository().archive(int(selected_id))
+                        st.success("Job archived. It is hidden from the default inbox view.")
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(f"Could not archive this job: {exc}")
 
         with st.expander("Enrich this selected job only"):
             st.caption(

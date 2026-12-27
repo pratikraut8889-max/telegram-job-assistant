@@ -22,6 +22,7 @@ class JobStatus(str, enum.Enum):
     QUEUED = "queued"
     APPLIED = "applied"
     FAILED = "failed"
+    ARCHIVED = "archived"
 
 
 class ApplicationStatus(str, enum.Enum):

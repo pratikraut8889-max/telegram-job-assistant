@@ -2,9 +2,7 @@ from __future__ import annotations
 
 import logging
 
-from groq import Groq
-
-from app.config import settings
+from app.nlp.providers.groq_client import groq_client_pool
 
 logger = logging.getLogger(__name__)
 
@@ -26,12 +24,7 @@ Rules:
 
 
 class EmailComposer:
-    """Generate an editable application email draft using Groq."""
-
-    def __init__(self) -> None:
-        if not settings.groq_api_key:
-            raise RuntimeError("GROQ_API_KEY is not configured.")
-        self.client = Groq(api_key=settings.groq_api_key)
+    """Generate an editable application email draft using the shared Groq pool."""
 
     def compose(
         self,
@@ -53,8 +46,7 @@ Return only the email body.
 """
         logger.info("Generating application email draft: company=%s role=%s", company_name, role)
 
-        response = self.client.chat.completions.create(
-            model=settings.groq_model,
+        response = groq_client_pool.create_chat_completion(
             messages=[
                 {"role": "system", "content": EMAIL_SYSTEM_PROMPT},
                 {"role": "user", "content": prompt},

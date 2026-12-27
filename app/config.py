@@ -11,6 +11,22 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 ENV_FILE = PROJECT_ROOT / ".env"
 
 
+def _split_csv_values(*values: str | None) -> list[str]:
+    """Split comma/newline/semicolon-separated settings and remove duplicates."""
+    result: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        if not value:
+            continue
+        normalized = value.replace("\r", "\n").replace(";", ",")
+        for item in normalized.replace("\n", ",").split(","):
+            candidate = item.strip().strip('"').strip("'")
+            if candidate and candidate not in seen:
+                result.append(candidate)
+                seen.add(candidate)
+    return result
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=ENV_FILE,
@@ -33,9 +49,14 @@ class Settings(BaseSettings):
     telegram_channels: str = ""
     backfill_delay_seconds: float = Field(default=3.0, ge=0)
 
-    # Groq
+    # Groq. GROQ_API_KEY accepts one key or a comma-separated key list.
+    # GROQ_API_KEYS is also accepted as an optional alias for a key list.
     groq_api_key: str = ""
+    groq_api_keys: str = ""
     groq_model: str = "openai/gpt-oss-20b"
+    groq_models: str = ""
+    groq_fallback_models: str = "openai/gpt-oss-120b"
+    groq_rate_limit_cooldown_seconds: int = Field(default=60, ge=1)
 
     # Email
     email_dry_run: bool = True
@@ -72,6 +93,19 @@ class Settings(BaseSettings):
     log_file: Path = PROJECT_ROOT / "logs" / "application.log"
     log_max_bytes: int = Field(default=10 * 1024 * 1024, gt=0)
     log_backup_count: int = Field(default=5, ge=1)
+
+    @property
+    def groq_api_key_list(self) -> list[str]:
+        return _split_csv_values(self.groq_api_keys, self.groq_api_key)
+
+    @property
+    def groq_model_list(self) -> list[str]:
+        configured_models = (
+            self.groq_models
+            if self.groq_models.strip()
+            else self.groq_model
+        )
+        return _split_csv_values(configured_models, self.groq_fallback_models)
 
     @property
     def telegram_channel_list(self) -> list[str]:
