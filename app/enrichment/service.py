@@ -84,7 +84,9 @@ class JobEnrichmentService:
             pages = []
             if discovered_url:
                 pages.append(discovered_url)
-            if discovered_domain and not discovered_website:
+            if discovered_website:
+                pages.append(discovered_website)
+            elif discovered_domain:
                 pages.append(f"https://{discovered_domain}")
 
             for url in dict.fromkeys(pages):

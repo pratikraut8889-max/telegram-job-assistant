@@ -38,6 +38,9 @@ def _migrate_job_company_links() -> None:
     required_columns = {
         "company_website_url": "TEXT",
         "careers_url": "TEXT",
+        "company_name_candidate": "VARCHAR(255)",
+        "company_candidate_source": "VARCHAR(100)",
+        "company_candidate_source_url": "TEXT",
         "recruiter_name": "VARCHAR(255)",
         "recruiter_linkedin_url": "TEXT",
         "recruiter_company_candidate": "VARCHAR(255)",

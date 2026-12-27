@@ -307,7 +307,10 @@ with tab_inbox:
                         except Exception as exc:
                             st.error(f"Could not archive this job: {exc}")
 
-            with st.expander("Enrich this selected job only"):
+            with st.expander(
+                "Enrich this selected job only",
+                expanded=readable(selected["company_name"]) == "Not provided",
+            ):
                 st.caption(
                     "Checks supplied application links and known company pages. "
                     "When both the HR email and application URL are missing, it also searches for the company's official website/careers portal. "
