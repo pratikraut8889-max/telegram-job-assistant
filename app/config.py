@@ -40,17 +40,16 @@ class Settings(BaseSettings):
     timezone: str = "Asia/Kolkata"
     database_url: str = "sqlite:///./data/app.db"
 
-    # Telegram user-account login. API ID/hash identify the Telegram app;
-    # TELEGRAM_PHONE identifies the account used for first-time sign-in.
     telegram_api_id: int = 0
     telegram_api_hash: str = ""
     telegram_phone: str = ""
     telegram_session_name: str = "data/telegram_session"
     telegram_channels: str = ""
     backfill_delay_seconds: float = Field(default=3.0, ge=0)
+    telegram_queue_poll_seconds: float = Field(default=10.0, ge=1)
+    telegram_queue_batch_size: int = Field(default=10, ge=1, le=100)
+    telegram_message_max_attempts: int = Field(default=8, ge=1, le=20)
 
-    # Groq. GROQ_API_KEY accepts one key or a comma-separated key list.
-    # GROQ_API_KEYS is also accepted as an optional alias for a key list.
     groq_api_key: str = ""
     groq_api_keys: str = ""
     groq_model: str = "openai/gpt-oss-20b"
@@ -58,7 +57,6 @@ class Settings(BaseSettings):
     groq_fallback_models: str = "openai/gpt-oss-120b"
     groq_rate_limit_cooldown_seconds: int = Field(default=60, ge=1)
 
-    # Email
     email_dry_run: bool = True
     smtp_host: str = "smtp.gmail.com"
     smtp_port: int = 587
@@ -68,14 +66,11 @@ class Settings(BaseSettings):
     sender_name: str = "Job Applicant"
     sender_email: str = ""
 
-    # Optional search provider
     serpapi_api_key: str | None = None
 
-    # Local private files. These paths are ignored by Git.
     resume_path: Path = PROJECT_ROOT / "data" / "resume.pdf"
     jobs_csv_path: Path = PROJECT_ROOT / "data" / "jobs.csv"
 
-    # Scheduled dispatch window. Manual sends from the UI are immediate.
     dispatch_start_hour: int = Field(default=8, ge=0, le=23)
     dispatch_start_minute: int = Field(default=30, ge=0, le=59)
     dispatch_end_hour: int = Field(default=10, ge=0, le=23)
@@ -119,4 +114,3 @@ def get_settings() -> Settings:
 
 
 settings = get_settings()
-

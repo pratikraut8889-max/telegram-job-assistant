@@ -4,7 +4,7 @@ import enum
 import hashlib
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, Enum, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import DateTime, Enum, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -32,6 +32,15 @@ class ApplicationStatus(str, enum.Enum):
     DRY_RUN = "dry_run"
     FAILED = "failed"
     CANCELLED = "cancelled"
+
+
+class TelegramMessageStatus(str, enum.Enum):
+    PENDING = "pending"
+    PROCESSING = "processing"
+    RETRY = "retry"
+    PROCESSED = "processed"
+    IGNORED = "ignored"
+    DEAD_LETTER = "dead_letter"
 
 
 class Job(Base):
@@ -98,6 +107,48 @@ class ApplicationAttempt(Base):
         Index("ix_application_company_role_created", "company_name", "role", "created_at"),
         Index("ix_application_status_scheduled", "status", "scheduled_at"),
     )
+
+
+class TelegramMessage(Base):
+    """Durable source post and extraction work item."""
+
+    __tablename__ = "telegram_messages"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    source_channel: Mapped[str] = mapped_column(String(255), nullable=False)
+    source_message_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    source_message_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    source_text: Mapped[str] = mapped_column(Text, nullable=False)
+    source_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[TelegramMessageStatus] = mapped_column(
+        Enum(TelegramMessageStatus, native_enum=False),
+        default=TelegramMessageStatus.PENDING,
+        nullable=False,
+        index=True,
+    )
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    next_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    job_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("source_channel", "source_message_id", name="uq_telegram_channel_message"),
+        Index("ix_telegram_queue_due", "status", "next_retry_at", "captured_at"),
+    )
+
+
+class TelegramChannelCheckpoint(Base):
+    """Last fully scanned message ID for a configured Telegram channel."""
+
+    __tablename__ = "telegram_channel_checkpoints"
+
+    source_channel: Mapped[str] = mapped_column(String(255), primary_key=True)
+    last_message_id: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_completed_scan_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
 
 
 def generate_job_id(
