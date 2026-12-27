@@ -244,6 +244,16 @@ class GroqClientPool:
             )
 
         for api_key, model, key_index in candidates:
+            pair = (api_key, model)
+            with self._lock:
+                snapshot = self._quota.get(pair)
+                if (
+                    api_key in self._disabled_keys
+                    or model in self._disabled_models
+                    or pair in self._disabled_pairs
+                    or (snapshot is not None and snapshot.cooldown_until > time.monotonic())
+                ):
+                    continue
             try:
                 client = self._get_client(api_key)
                 raw_response = client.chat.completions.with_raw_response.create(

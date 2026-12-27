@@ -121,3 +121,26 @@ def test_unavailable_model_falls_back_to_next_model():
 
     assert result.choices[0].message.content == "ok"
     assert calls == [("key-one", "model-one"), ("key-one", "model-two")]
+
+
+def test_unavailable_model_is_skipped_for_remaining_keys():
+    calls = []
+    outcomes = {
+        ("key-one", "model-one"): [FakeApiError(404, message="model not found")],
+        ("key-two", "model-one"): [FakeRawResponse()],
+        ("key-one", "model-two"): [FakeRawResponse()],
+    }
+
+    def factory(api_key, **kwargs):
+        return FakeGroqClient(api_key, outcomes, calls, **kwargs)
+
+    pool = GroqClientPool(
+        api_keys=["key-one", "key-two"],
+        models=["model-one", "model-two"],
+        client_factory=factory,
+    )
+
+    result = pool.create_chat_completion(messages=[])
+
+    assert result.choices[0].message.content == "ok"
+    assert calls == [("key-one", "model-one"), ("key-one", "model-two")]
