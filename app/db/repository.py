@@ -1,5 +1,3 @@
-# app/db/repository.py
-
 from __future__ import annotations
 
 import logging
@@ -9,16 +7,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import joinedload
 
 from app.config import settings
+from app.db.csv_store import JobCsvStore
 from app.db.database import get_session
-from app.db.models import (
-    ApplicationAttempt,
-    ApplicationStatus,
-    Job,
-    JobStatus,
-)
-from sqlalchemy import select
-
-from app.db.database import SessionLocal
+from app.db.models import ApplicationAttempt, ApplicationStatus, Job, JobStatus
 
 logger = logging.getLogger(__name__)
 
@@ -28,62 +19,43 @@ def utc_now() -> datetime:
 
 
 class JobRepository:
-    """Persistence operations for discovered jobs."""
+    """SQLite persistence with a best-effort local CSV mirror."""
+
+    def __init__(self) -> None:
+        self.csv_store = JobCsvStore()
+
+    def _sync_csv(self, job: Job) -> None:
+        try:
+            self.csv_store.upsert(job)
+        except Exception:
+            logger.exception("Could not sync job %s to CSV; SQLite remains authoritative", job.job_id)
 
     def create(self, job: Job) -> Job:
         with get_session() as session:
             session.add(job)
             session.commit()
             session.refresh(job)
-
-            logger.info(
-                "Created job id=%s job_id=%s",
-                job.id,
-                job.job_id,
-            )
-
+            self._sync_csv(job)
+            logger.info("Created job id=%s job_id=%s", job.id, job.job_id)
             return job
 
-    def get_by_job_id(
-        self,
-        job_id: str,
-    ) -> Job | None:
-
+    def get_by_job_id(self, job_id: str) -> Job | None:
         with get_session() as session:
-            return session.scalar(
-                select(Job).where(
-                    Job.job_id == job_id
-                )
-            )
-
-    # def get_pending_jobs(
-    #     self,
-    #     limit: int = 100,
-    # ) -> list[Job]:
-
-    #     with get_session() as session:
-    #         return list(
-    #             session.scalars(
-    #                 select(Job)
-    #                 .where(
-    #                     Job.status.in_(
-    #                         [
-    #                             JobStatus.PENDING,
-    #                             JobStatus.ENRICHED,
-    #                         ]
-    #                     )
-    #                 )
-    #                 .order_by(Job.created_at.asc())
-    #                 .limit(limit)
-    #             )
-    #         )
+            return session.scalar(select(Job).where(Job.job_id == job_id))
 
     def get_by_id(self, job_id: int) -> Job | None:
-        with SessionLocal() as session:
+        with get_session() as session:
             return session.get(Job, job_id)
 
+    def get_recent_jobs(self, limit: int | None = None) -> list[Job]:
+        statement = select(Job).order_by(Job.created_at.desc())
+        if limit is not None:
+            statement = statement.limit(limit)
+        with get_session() as session:
+            return list(session.scalars(statement))
+
     def get_pending_jobs(self, limit: int = 10) -> list[Job]:
-        with SessionLocal() as session:
+        with get_session() as session:
             return list(
                 session.scalars(
                     select(Job)
@@ -93,185 +65,125 @@ class JobRepository:
                 )
             )
 
-    def update(
-        self,
-        job_id: int,
-        **fields,
-    ) -> Job | None:
-
+    def update(self, job_id: int, **fields) -> Job | None:
         with get_session() as session:
             job = session.get(Job, job_id)
-
-            if not job:
+            if job is None:
                 return None
-
             for field, value in fields.items():
+                if not hasattr(job, field):
+                    raise ValueError(f"Unknown Job field: {field}")
                 setattr(job, field, value)
-
             job.updated_at = utc_now()
-
             session.commit()
             session.refresh(job)
-
+            self._sync_csv(job)
             return job
 
-    def mark_enriched(
-        self,
-        job_id: int,
-    ) -> Job | None:
+    def archive(self, job_id: int) -> Job | None:
+        """Hide an unused job from the active inbox without deleting its history."""
+        job = self.get_by_id(job_id)
+        if job is None:
+            return None
+        if job.status == JobStatus.APPLIED:
+            raise ValueError("Applied jobs cannot be archived; keep their application history visible.")
+        if job.status == JobStatus.ARCHIVED:
+            return job
+        return self.update(job_id, status=JobStatus.ARCHIVED)
 
-        return self.update(
-            job_id,
-            status=JobStatus.ENRICHED,
-        )
+    def restore(self, job_id: int) -> Job | None:
+        """Restore an archived job to the review queue."""
+        job = self.get_by_id(job_id)
+        if job is None:
+            return None
+        if job.status != JobStatus.ARCHIVED:
+            return job
+        return self.update(job_id, status=JobStatus.PENDING)
 
-    def mark_failed(
-        self,
-        job_id: int,
-        reason: str,
-    ) -> Job | None:
+    def mark_enriched(self, job_id: int) -> Job | None:
+        return self.update(job_id, status=JobStatus.ENRICHED, failure_reason=None)
 
-        return self.update(
-            job_id,
-            status=JobStatus.FAILED,
-            failure_reason=reason,
-        )
+    def mark_failed(self, job_id: int, reason: str) -> Job | None:
+        return self.update(job_id, status=JobStatus.FAILED, failure_reason=reason)
+
+    def export_all_to_csv(self):
+        return self.csv_store.rebuild(self.get_recent_jobs())
 
 
 class ApplicationRepository:
-    """Persistence operations for application attempts."""
+    """Persistence operations for direct manual application attempts."""
 
-    def has_recent_application(
-        self,
-        company_name: str,
-        role: str,
-    ) -> bool:
-        """
-        Check whether this company/role has already had an
-        application attempt within the configured duplicate window.
-        """
-
-        cutoff = (
-            utc_now()
-            - timedelta(
-                days=settings.duplicate_window_days
-            )
-        )
-
+    def has_recent_application(self, company_name: str, role: str) -> bool:
+        cutoff = utc_now() - timedelta(days=settings.duplicate_window_days)
         with get_session() as session:
-
             statement = (
                 select(ApplicationAttempt.id)
                 .where(
                     ApplicationAttempt.company_name == company_name,
                     ApplicationAttempt.role == role,
                     ApplicationAttempt.created_at >= cutoff,
-                    ApplicationAttempt.status != ApplicationStatus.CANCELLED,
+                    ApplicationAttempt.status.in_(
+                        [ApplicationStatus.QUEUED, ApplicationStatus.SENDING, ApplicationStatus.SENT]
+                    ),
                 )
                 .limit(1)
             )
-
             return session.scalar(statement) is not None
 
-    def create(
-        self,
-        application: ApplicationAttempt,
-    ) -> ApplicationAttempt:
-
+    def create(self, application: ApplicationAttempt) -> ApplicationAttempt:
         with get_session() as session:
             session.add(application)
             session.commit()
             session.refresh(application)
-
             logger.info(
-                "Application queued: id=%s company=%s role=%s",
-                application.id,
-                application.company_name,
-                application.role,
+                "Application attempt created: id=%s company=%s role=%s status=%s",
+                application.id, application.company_name, application.role, application.status.value,
             )
-
             return application
 
-    def get_dispatchable(
-        self,
-        limit: int = 20,
-    ) -> list[ApplicationAttempt]:
-
-        """
-        Return queued applications ready for dispatch.
-
-        The scheduler itself only calls this during the permitted
-        dispatch window.
-        """
-
+    def get_dispatchable(self, limit: int = 20) -> list[ApplicationAttempt]:
         with get_session() as session:
-
             statement = (
                 select(ApplicationAttempt)
-                .options(
-                    joinedload(
-                        ApplicationAttempt.job
-                    )
-                )
-                .where(
-                    ApplicationAttempt.status
-                    == ApplicationStatus.QUEUED
-                )
-                .order_by(
-                    ApplicationAttempt.created_at.asc()
-                )
+                .options(joinedload(ApplicationAttempt.job))
+                .where(ApplicationAttempt.status == ApplicationStatus.QUEUED)
+                .order_by(ApplicationAttempt.created_at.asc())
                 .limit(limit)
             )
+            return list(session.scalars(statement))
 
-            return list(
-                session.scalars(statement)
-            )
-
-    def mark_sent(
-        self,
-        application_id: int,
-    ) -> None:
-
+    def mark_sent(self, application_id: int) -> None:
         with get_session() as session:
-
-            application = session.get(
-                ApplicationAttempt,
-                application_id,
-            )
-
-            if not application:
+            application = session.get(ApplicationAttempt, application_id)
+            if application is None:
                 return
-
-            application.status = (
-                ApplicationStatus.SENT
-            )
-
+            application.status = ApplicationStatus.SENT
             application.sent_at = utc_now()
-
             session.commit()
 
-    def mark_failed(
-        self,
-        application_id: int,
-        error_message: str,
-    ) -> None:
-
+    def mark_dry_run(self, application_id: int, message: str) -> None:
         with get_session() as session:
-
-            application = session.get(
-                ApplicationAttempt,
-                application_id,
-            )
-
-            if not application:
+            application = session.get(ApplicationAttempt, application_id)
+            if application is None:
                 return
+            application.status = ApplicationStatus.DRY_RUN
+            application.error_message = message[:4000]
+            session.commit()
 
-            application.status = (
-                ApplicationStatus.FAILED
-            )
+    def mark_failed(self, application_id: int, error_message: str) -> None:
+        with get_session() as session:
+            application = session.get(ApplicationAttempt, application_id)
+            if application is None:
+                return
+            application.status = ApplicationStatus.FAILED
+            application.error_message = error_message[:4000]
+            session.commit()
 
-            application.error_message = (
-                error_message[:4000]
-            )
-
+    def mark_cancelled(self, application_id: int, reason: str) -> None:
+        with get_session() as session:
+            application = session.get(ApplicationAttempt, application_id)
+            if application is None:
+                return
+            application.status = ApplicationStatus.CANCELLED
+            application.error_message = reason[:4000]
             session.commit()

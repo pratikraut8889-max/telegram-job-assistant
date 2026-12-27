@@ -1,16 +1,37 @@
 .env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Local runtime data: database, CSV exports, resume, and Telegram session.
+data/*
+!data/.gitkeep
 *.session
 *.session-journal
 
-__pycache__/
-.pytest_cache/
-.ruff_cache/
+# Logs
+logs/
+*.log
 
-data/*.db
-data/*.sqlite
-data/*.sqlite3
+# Local IDE and environment-specific assistant files
+.idea/
+.agents/
+.claude/
 
-logs/*.log
+# Streamlit local secrets
+.streamlit/secrets.toml
 
-.venv/
-venv/
+# OS files
+.DS_Store
+Thumbs.db
