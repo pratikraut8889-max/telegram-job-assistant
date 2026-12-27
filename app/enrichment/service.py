@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import logging
+import re
 from urllib.parse import urlparse
 
 from app.db.models import JobStatus
 from app.enrichment.company_links import OfficialCompanyLinkFinder
 from app.enrichment.contact_finder import choose_best_email, extract_emails
-from app.enrichment.scraper import WebScraper
 from app.enrichment.recruiter_lookup import RecruiterLookup
+from app.enrichment.scraper import WebScraper
 
 logger = logging.getLogger(__name__)
 
@@ -19,8 +20,36 @@ NON_COMPANY_HOSTS = {
 }
 
 
+def _company_candidate_from_homepage(title: str | None, domain: str | None) -> str | None:
+    """Extract a reviewable company-name candidate from an official-domain page title."""
+    if not title or not domain:
+        return None
+    root_label = domain.lower().removeprefix("www.").split(".", 1)[0]
+    generic = {"home", "homepage", "official website", "welcome", "index"}
+    parts = [
+        part.strip(" -|–—")
+        for part in re.split(r"\s*[|–—-]\s*", title)
+        if part.strip()
+    ]
+    for part in parts:
+        normalized = re.sub(r"[^a-z0-9]+", "", part.lower())
+        if root_label and root_label in normalized and part.lower() not in generic:
+            return part[:255]
+    normalized_title = re.sub(r"[^a-z0-9]+", "", title.lower())
+    if root_label and root_label in normalized_title and len(title.strip()) <= 100:
+        candidate = re.sub(
+            r"\s+(?:official\s+)?(?:website|home(?:page)?)\s*$",
+            "",
+            title,
+            flags=re.I,
+        ).strip(" -|")
+        if candidate and candidate.lower() not in generic:
+            return candidate[:255]
+    return None
+
+
 class JobEnrichmentService:
-    """Enrich one selected job, including official company careers links."""
+    """Enrich one selected job, including recruiter and employer identity leads."""
 
     def __init__(self, job_repository) -> None:
         self.job_repository = job_repository
@@ -32,7 +61,7 @@ class JobEnrichmentService:
     def _domain_from_email(email: str | None) -> str | None:
         if not email or "@" not in email:
             return None
-        return email.split("@", 1)[1].lower().strip()
+        return email.rsplit("@", 1)[1].lower().strip()
 
     @staticmethod
     def _is_generic_domain(domain: str | None) -> bool:
@@ -66,6 +95,9 @@ class JobEnrichmentService:
         recruiter_linkedin_url = getattr(job, "recruiter_linkedin_url", None)
         recruiter_company_candidate = getattr(job, "recruiter_company_candidate", None)
         recruiter_profile_source_url = getattr(job, "recruiter_profile_source_url", None)
+        company_name_candidate = getattr(job, "company_name_candidate", None)
+        company_candidate_source = getattr(job, "company_candidate_source", None)
+        company_candidate_source_url = getattr(job, "company_candidate_source_url", None)
 
         logger.info(
             "Starting selected-job enrichment: id=%s role=%s company=%s",
@@ -94,35 +126,60 @@ class JobEnrichmentService:
                 if not page:
                     continue
 
-                candidate = choose_best_email(extract_emails(page.text))
-                if candidate and not discovered_email:
-                    discovered_email = candidate
+                candidate_email = choose_best_email(extract_emails(page.text))
+                if candidate_email and not discovered_email:
+                    discovered_email = candidate_email
 
+                page_domain = self._domain_from_url(page.url)
                 if not discovered_domain:
-                    discovered_domain = self._domain_from_url(page.url)
+                    discovered_domain = page_domain
 
-            # If the job post supplied neither an HR email nor an application
-            # URL, search for the company's official website/careers page.
-            # Keep these separate from application_url: a company portal is
-            # useful, but is not proof this particular vacancy is still open.
-            if not discovered_email and not discovered_url and job.company_name:
+                if page_domain and not discovered_website and discovered_domain == page_domain:
+                    discovered_website = page.url
+
+                if not job.company_name and not company_name_candidate:
+                    domain_candidate = _company_candidate_from_homepage(
+                        getattr(page, "title", None),
+                        discovered_domain or page_domain,
+                    )
+                    if domain_candidate:
+                        company_name_candidate = domain_candidate
+                        company_candidate_source = "company_domain_homepage"
+                        company_candidate_source_url = page.url
+
+            # Search the exact recruiter email whenever company identity is
+            # incomplete or no recruiter profile has been found.
+            if discovered_email and not job.company_name and (
+                not recruiter_linkedin_url or not company_name_candidate
+            ):
+                profile = self.recruiter_lookup.find(discovered_email)
+                recruiter_name = recruiter_name or profile.recruiter_name
+                recruiter_linkedin_url = recruiter_linkedin_url or profile.linkedin_url
+                recruiter_company_candidate = recruiter_company_candidate or profile.company_candidate
+                recruiter_profile_source_url = recruiter_profile_source_url or profile.source_url
+
+                if profile.company_candidate and not company_name_candidate:
+                    company_name_candidate = profile.company_candidate
+                    company_candidate_source = "recruiter_email_linkedin_result"
+                    company_candidate_source_url = profile.source_url
+
+            if not company_name_candidate:
+                company_name_candidate = recruiter_company_candidate
+
+            # A corporate domain remains useful even when the original post
+            # already contains a recruiter email: inspect its careers page.
+            if discovered_domain and not discovered_website:
+                discovered_website = f"https://{discovered_domain}/"
+
+            if not discovered_url and (company_name_candidate or job.company_name):
                 official_links = self.company_link_finder.find(
-                    company_name=job.company_name,
+                    company_name=job.company_name or company_name_candidate,
                     known_domain=discovered_domain,
                     existing_website_url=discovered_website,
                 )
                 discovered_website = discovered_website or official_links.company_website_url
                 discovered_careers = discovered_careers or official_links.careers_url
                 discovered_domain = discovered_domain or official_links.company_domain
-
-            # Search public professional results when an email exists but company is missing.
-            # Keep the result as an unverified candidate; never silently assert identity.
-            if discovered_email and not job.company_name:
-                profile = self.recruiter_lookup.find(discovered_email)
-                recruiter_name = recruiter_name or profile.recruiter_name
-                recruiter_linkedin_url = recruiter_linkedin_url or profile.linkedin_url
-                recruiter_company_candidate = recruiter_company_candidate or profile.company_candidate
-                recruiter_profile_source_url = recruiter_profile_source_url or profile.source_url
 
             updated = self.job_repository.update(
                 job.id,
@@ -135,13 +192,16 @@ class JobEnrichmentService:
                 recruiter_linkedin_url=recruiter_linkedin_url,
                 recruiter_company_candidate=recruiter_company_candidate,
                 recruiter_profile_source_url=recruiter_profile_source_url,
+                company_name_candidate=company_name_candidate,
+                company_candidate_source=company_candidate_source,
+                company_candidate_source_url=company_candidate_source_url,
                 status=JobStatus.ENRICHED,
                 failure_reason=None,
             )
 
             logger.info(
-                "Selected job enrichment complete: id=%s email_found=%s careers_url_found=%s company_website_found=%s",
-                job.id, bool(discovered_email), bool(discovered_careers), bool(discovered_website),
+                "Selected job enrichment complete: id=%s recruiter_found=%s company_candidate_found=%s careers_url_found=%s",
+                job.id, bool(recruiter_linkedin_url), bool(company_name_candidate), bool(discovered_careers),
             )
             return updated is not None
 
