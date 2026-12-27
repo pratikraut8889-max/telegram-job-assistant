@@ -117,6 +117,15 @@ def _looks_like_careers_link(url: str, anchor_text: str = "") -> bool:
     return any(term in value for term in CAREER_TERMS)
 
 
+def _url_has_career_path(url: str) -> bool:
+    """A title saying 'careers' is not enough; the URL itself must be a portal path."""
+    try:
+        path = urlparse(url).path.lower().replace("_", "-")
+    except ValueError:
+        return False
+    return any(term.replace(" ", "-") in path for term in CAREER_TERMS)
+
+
 class OfficialCompanyLinkFinder:
     """Find a likely official company website and careers page.
 
@@ -140,6 +149,8 @@ class OfficialCompanyLinkFinder:
             return OfficialCompanyLinks()
 
         known_host = known_domain.lower().strip().removeprefix("www.") if known_domain else None
+        if not known_host and existing_website_url:
+            known_host = _host(existing_website_url)
         website_url = existing_website_url or (
             f"https://{known_host}/" if known_host and not _is_blocked_host(known_host) else None
         )
@@ -185,10 +196,7 @@ class OfficialCompanyLinkFinder:
                 candidate_results.sort(key=lambda item: item[0], reverse=True)
                 _, best_result, best_host = candidate_results[0]
                 website_url = _canonical_website(best_result.url)
-                if _looks_like_careers_link(
-                    best_result.url,
-                    f"{best_result.title} {best_result.snippet}",
-                ):
+                if _url_has_career_path(best_result.url):
                     career_url = best_result.url
                 known_host = best_host
 

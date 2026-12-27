@@ -83,3 +83,42 @@ def test_known_company_domain_does_not_accept_external_ats_link():
 
     assert result.company_website_url == "https://examplecorp.com/"
     assert result.careers_url is None
+
+
+def test_existing_company_website_supplies_domain_when_domain_field_is_empty():
+    page = SimpleNamespace(url="https://examplecorp.com/", link_texts=[
+        ("Careers", "/careers"),
+    ])
+    scraper = FakeScraper(page)
+
+    def searcher(query, limit=10):
+        raise AssertionError("An existing company URL should avoid broad search")
+
+    result = OfficialCompanyLinkFinder(scraper=scraper, searcher=searcher).find(
+        "ExampleCorp",
+        existing_website_url="https://examplecorp.com/",
+    )
+
+    assert result.company_domain == "examplecorp.com"
+    assert result.careers_url == "https://examplecorp.com/careers"
+
+
+def test_homepage_with_careers_in_title_is_not_mislabelled_as_careers_portal():
+    page = SimpleNamespace(url="https://examplecorp.com/", link_texts=[])
+    scraper = FakeScraper(page)
+
+    def searcher(query, limit=10):
+        return [
+            SearchResult(
+                title="ExampleCorp Careers and Jobs",
+                url="https://examplecorp.com/",
+                snippet="Join ExampleCorp",
+            )
+        ]
+
+    result = OfficialCompanyLinkFinder(scraper=scraper, searcher=searcher).find(
+        "ExampleCorp"
+    )
+
+    assert result.company_website_url == "https://examplecorp.com/"
+    assert result.careers_url is None
