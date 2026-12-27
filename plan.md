@@ -90,7 +90,9 @@ The current CI runs Python compilation and pytest. At the time this plan was add
 - [x] When recruiter email exists but company is missing, search public professional results for a matching LinkedIn profile and employer clue; store candidates and evidence separately as unverified.
 - [x] Use a non-generic recruiter email domain to inspect the official homepage and extract a reviewable company-name candidate.
 - [x] Parse LinkedIn result titles such as "Person - Company | LinkedIn" to recover employer clues.
-- [x] Show employer candidates and evidence in the dashboard; require explicit user confirmation before saving company_name or sending an email.
+- [x] Show employer candidates with source links and a persisted evidence checklist in the dashboard.
+- [x] Track employer identity separately through unverified, candidate found, corroborated, and user-confirmed states; only explicit user confirmation unlocks sending.
+- [x] Track exact vacancy verification separately; require the user to review a role-specific listing URL, never infer it from a company homepage.
 - [ ] Parse visible text and mailto links, but only select explicitly recruiting-related email addresses.
 - [ ] Distinguish exact vacancy application links, company careers pages, and general company website candidates.
 - [ ] Add SSRF protections for user-supplied and search-discovered URLs: permit HTTP(S) only, reject loopback/private/link-local/reserved destinations, validate every redirect, and enforce connection-time destination checks to resist DNS rebinding.

@@ -39,8 +39,11 @@ class ManualApplicationService:
         if job is None:
             raise LookupError("Job not found.")
         composer = EmailComposer()
+        employer_is_confirmed = (
+            getattr(job, "employer_verification_status", "unverified") == "user_confirmed"
+        )
         return composer.compose(
-            company_name=job.company_name,
+            company_name=job.company_name if employer_is_confirmed else None,
             role=job.role,
             skills=job.required_skills,
             recruiter_name=None,
@@ -60,8 +63,14 @@ class ManualApplicationService:
         recipient = (recipient_email or "").strip()
         if not EMAIL_RE.fullmatch(recipient):
             return ManualApplicationResult("rejected", "Enter a valid recruiter/application email address.")
-        if not job.company_name:
-            return ManualApplicationResult("rejected", "Confirm the employer name in the job details before sending. A search result is only a company candidate, not verification.")
+        if (
+            not job.company_name
+            or getattr(job, "employer_verification_status", "unverified") != "user_confirmed"
+        ):
+            return ManualApplicationResult(
+                "rejected",
+                "Confirm the employer name in the job details before sending. A search result or extracted company name is only a candidate, not user verification.",
+            )
         if not body or not body.strip():
             return ManualApplicationResult("rejected", "Generate and review an email before sending.")
 

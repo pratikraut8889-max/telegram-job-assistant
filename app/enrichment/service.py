@@ -181,6 +181,16 @@ class JobEnrichmentService:
                 discovered_careers = discovered_careers or official_links.careers_url
                 discovered_domain = discovered_domain or official_links.company_domain
 
+            employer_status = getattr(job, "employer_verification_status", "unverified") or "unverified"
+            if employer_status not in {"corroborated", "user_confirmed"} and (
+                company_name_candidate or recruiter_company_candidate or job.company_name
+            ):
+                employer_status = "candidate_found"
+
+            vacancy_status = getattr(job, "vacancy_verification_status", "unverified") or "unverified"
+            if vacancy_status != "user_confirmed" and discovered_url:
+                vacancy_status = "candidate_found"
+
             updated = self.job_repository.update(
                 job.id,
                 application_email=discovered_email,
@@ -195,6 +205,8 @@ class JobEnrichmentService:
                 company_name_candidate=company_name_candidate,
                 company_candidate_source=company_candidate_source,
                 company_candidate_source_url=company_candidate_source_url,
+                employer_verification_status=employer_status,
+                vacancy_verification_status=vacancy_status,
                 status=JobStatus.ENRICHED,
                 failure_reason=None,
             )

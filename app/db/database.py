@@ -45,6 +45,12 @@ def _migrate_job_company_links() -> None:
         "recruiter_linkedin_url": "TEXT",
         "recruiter_company_candidate": "VARCHAR(255)",
         "recruiter_profile_source_url": "TEXT",
+        "employer_verification_status": "VARCHAR(30) NOT NULL DEFAULT 'unverified'",
+        "employer_evidence_reviewed": "TEXT NOT NULL DEFAULT '[]'",
+        "employer_verified_at": "DATETIME",
+        "vacancy_verification_status": "VARCHAR(30) NOT NULL DEFAULT 'unverified'",
+        "vacancy_verified_url": "TEXT",
+        "vacancy_verified_at": "DATETIME",
     }
     with engine.begin() as connection:
         for column_name, column_type in required_columns.items():
