@@ -22,6 +22,8 @@ CSV_COLUMNS = [
     "application_email",
     "application_url",
     "company_domain",
+    "company_website_url",
+    "careers_url",
     "source_channel",
     "source_message_id",
     "source_text",
@@ -56,6 +58,8 @@ class JobCsvStore:
             "application_email": job.application_email or "",
             "application_url": job.application_url or "",
             "company_domain": job.company_domain or "",
+            "company_website_url": getattr(job, "company_website_url", None) or "",
+            "careers_url": getattr(job, "careers_url", None) or "",
             "source_channel": job.source_channel or "",
             "source_message_id": job.source_message_id or "",
             "source_text": job.source_text or "",
@@ -101,7 +105,6 @@ class JobCsvStore:
                 os.unlink(temporary_path)
 
     def upsert(self, job) -> None:
-        """Insert or update one job row, keyed by its deterministic job_id."""
         row = self._to_row(job)
         if not row["job_id"]:
             raise ValueError("Cannot export a job without job_id")
@@ -116,7 +119,6 @@ class JobCsvStore:
             self._write_rows(ordered)
 
     def rebuild(self, jobs: Iterable) -> Path:
-        """Rebuild the CSV from the full SQLite job collection."""
         rows = {
             row["job_id"]: row
             for row in (self._to_row(job) for job in jobs)

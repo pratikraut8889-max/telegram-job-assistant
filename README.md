@@ -71,6 +71,12 @@ Use **Archive this job** in the selected-job panel to remove an irrelevant or ex
 
 The app cannot generally delete posts published by other Telegram channels. Telegram deletion is controlled by the channel's ownership/admin permissions; being a subscriber is not enough. The archive action only changes your local job inbox and does not alter the original Telegram post.
 
+## Missing HR email or application link
+
+When both the HR/recruiting email and application URL are missing, use **Enrich selected job**. The app searches the company name for an official website/careers page. It uses SerpAPI when \`SERPAPI_API_KEY\` is configured; otherwise it tries DuckDuckGo HTML search without an API key (which may be rate-limited or blocked).
+
+The result is stored separately as \`company_website_url\` and \`careers_url\`, shown in the job table, and offered as a link in the selected-job details. It is not incorrectly presented as a role-specific application URL or email address. Confirm the company and vacancy on the destination before applying. The app does not invent HR addresses.
+
 ## Email safety
 
 \`EMAIL_DRY_RUN=true\` is the default. In dry-run mode the app validates the resume and prepares the message but does not call SMTP. The attempt is recorded as \`DRY_RUN\`, never as \`SENT\`.

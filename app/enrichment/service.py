@@ -4,6 +4,7 @@ import logging
 from urllib.parse import urlparse
 
 from app.db.models import JobStatus
+from app.enrichment.company_links import OfficialCompanyLinkFinder
 from app.enrichment.contact_finder import choose_best_email, extract_emails
 from app.enrichment.scraper import WebScraper
 
@@ -18,11 +19,12 @@ NON_COMPANY_HOSTS = {
 
 
 class JobEnrichmentService:
-    """Try to enrich one selected job using its official URL/domain only."""
+    """Enrich one selected job, including official company careers links."""
 
     def __init__(self, job_repository) -> None:
         self.job_repository = job_repository
         self.scraper = WebScraper()
+        self.company_link_finder = OfficialCompanyLinkFinder(scraper=self.scraper)
 
     @staticmethod
     def _domain_from_email(email: str | None) -> str | None:
@@ -56,6 +58,8 @@ class JobEnrichmentService:
         discovered_email = job.application_email
         discovered_domain = job.company_domain
         discovered_url = job.application_url
+        discovered_website = getattr(job, "company_website_url", None)
+        discovered_careers = getattr(job, "careers_url", None)
 
         logger.info(
             "Starting selected-job enrichment: id=%s role=%s company=%s",
@@ -71,12 +75,10 @@ class JobEnrichmentService:
             if not discovered_domain and discovered_url:
                 discovered_domain = self._domain_from_url(discovered_url)
 
-            # Only scrape a URL provided in the posting and its known
-            # company domain; no search-engine guessing or bot bypass.
             pages = []
             if discovered_url:
                 pages.append(discovered_url)
-            if discovered_domain:
+            if discovered_domain and not discovered_website:
                 pages.append(f"https://{discovered_domain}")
 
             for url in dict.fromkeys(pages):
@@ -91,18 +93,34 @@ class JobEnrichmentService:
                 if not discovered_domain:
                     discovered_domain = self._domain_from_url(page.url)
 
+            # If the job post supplied neither an HR email nor an application
+            # URL, search for the company's official website/careers page.
+            # Keep these separate from application_url: a company portal is
+            # useful, but is not proof this particular vacancy is still open.
+            if not discovered_email and not discovered_url and job.company_name:
+                official_links = self.company_link_finder.find(
+                    company_name=job.company_name,
+                    known_domain=discovered_domain,
+                    existing_website_url=discovered_website,
+                )
+                discovered_website = discovered_website or official_links.company_website_url
+                discovered_careers = discovered_careers or official_links.careers_url
+                discovered_domain = discovered_domain or official_links.company_domain
+
             updated = self.job_repository.update(
                 job.id,
                 application_email=discovered_email,
                 company_domain=discovered_domain,
                 application_url=discovered_url,
+                company_website_url=discovered_website,
+                careers_url=discovered_careers,
                 status=JobStatus.ENRICHED,
                 failure_reason=None,
             )
 
             logger.info(
-                "Selected job enrichment complete: id=%s email_found=%s domain=%s",
-                job.id, bool(discovered_email), discovered_domain,
+                "Selected job enrichment complete: id=%s email_found=%s careers_url_found=%s company_website_found=%s",
+                job.id, bool(discovered_email), bool(discovered_careers), bool(discovered_website),
             )
             return updated is not None
 

@@ -38,7 +38,6 @@ class Job(Base):
     __tablename__ = "jobs"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    # Stable SHA-256 identifier; this is not a foreign key.
     job_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
     company_name: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
     role: Mapped[str] = mapped_column(String(500), nullable=False, index=True)
@@ -47,6 +46,8 @@ class Job(Base):
     application_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     application_email: Mapped[str | None] = mapped_column(String(320), nullable=True)
     company_domain: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
+    company_website_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    careers_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     source_channel: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
     source_message_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     source_text: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -78,7 +79,7 @@ class ApplicationAttempt(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     job_id: Mapped[int] = mapped_column(ForeignKey("jobs.id"), nullable=False, index=True)
     company_name: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
-    role: Mapped[str] = mapped_column(String(500), nullable=False, index=True)
+    role: Mapped[str] = mapped_column(String(500), nullable=False)
     recipient_email: Mapped[str] = mapped_column(String(320), nullable=False)
     status: Mapped[ApplicationStatus] = mapped_column(
         Enum(ApplicationStatus, native_enum=False),

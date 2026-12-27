@@ -43,8 +43,9 @@ def load_jobs() -> pd.DataFrame:
         SELECT
             id, job_id, company_name, role, required_skills,
             experience_level, application_email, application_url,
-            company_domain, source_channel, source_message_id,
-            source_text, status, failure_reason, created_at, updated_at
+            company_domain, company_website_url, careers_url,
+            source_channel, source_message_id, source_text,
+            status, failure_reason, created_at, updated_at
         FROM jobs
         ORDER BY created_at DESC
         """
@@ -163,7 +164,7 @@ with tab_inbox:
         table_columns = [
             "id", "company_name", "role", "required_skills",
             "experience_level", "application_email", "application_url",
-            "source_channel", "status_display", "created_at",
+            "careers_url", "source_channel", "status_display", "created_at",
         ]
         st.dataframe(
             visible[table_columns],
@@ -174,6 +175,7 @@ with tab_inbox:
                 "company_name": st.column_config.TextColumn("Company"),
                 "role": st.column_config.TextColumn("Role"),
                 "application_url": st.column_config.LinkColumn("Application URL"),
+                "careers_url": st.column_config.LinkColumn("Company careers"),
                 "status_display": st.column_config.TextColumn("Status"),
             },
         )
@@ -207,9 +209,20 @@ with tab_inbox:
             st.write(f"**Source channel:** {readable(selected['source_channel'])}")
             st.write(f"**Application email:** {readable(selected['application_email'])}")
             st.write(f"**Company domain:** {readable(selected['company_domain'])}")
+
             application_url = readable(selected["application_url"])
             if application_url != "Not provided" and application_url.startswith(("https://", "http://")):
                 st.link_button("Open official application page", application_url)
+
+            careers_url = readable(selected["careers_url"])
+            website_url = readable(selected["company_website_url"])
+            if careers_url != "Not provided" and careers_url.startswith(("https://", "http://")):
+                st.link_button("Open company careers page", careers_url)
+                st.caption("Company careers portal found by enrichment. Check that this exact vacancy is still listed.")
+            elif website_url != "Not provided" and website_url.startswith(("https://", "http://")):
+                st.link_button("Open company website", website_url)
+                st.caption("Official company website candidate found. Open it and look for Careers/Jobs; a role-specific application link was not confirmed.")
+
         with right:
             resume_path = upload_resume()
             st.caption(f"Email duplicate protection: {settings.duplicate_window_days} days")
@@ -245,8 +258,9 @@ with tab_inbox:
 
         with st.expander("Enrich this selected job only"):
             st.caption(
-                "Enrichment checks the application URL and company domain already present in this job. "
-                "Some websites block automated access; no access controls are bypassed."
+                "Checks supplied application links and known company pages. "
+                "When both the HR email and application URL are missing, it also searches for the company's official website/careers portal. "
+                "Search matches are suggestions to verify, not a guarantee that this vacancy remains open."
             )
             if st.button("🔎 Enrich selected job", key=f"enrich_{selected_id}"):
                 try:
@@ -256,10 +270,10 @@ with tab_inbox:
                         st.error("Job no longer exists.")
                     else:
                         service = JobEnrichmentService(repository)
-                        with st.spinner("Checking the selected job's official pages..."):
+                        with st.spinner("Checking job details and searching official company careers links..."):
                             success = service.enrich(job_record)
                         if success:
-                            st.success("Selected job enrichment completed. Review any discovered email before sending.")
+                            st.success("Enrichment finished. Review any email and company links before applying.")
                         else:
                             st.warning("Could not enrich this job. Existing job details have been retained.")
                         st.rerun()
