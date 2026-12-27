@@ -1,0 +1,36 @@
+# Telegram
+Telethon>=1.42,<2.0
+
+# Database
+SQLAlchemy>=2.0,<3.0
+
+# Configuration / validation
+pydantic>=2.10,<3.0
+pydantic-settings>=2.7,<3.0
+python-dotenv>=1.0,<2.0
+
+# HTTP / scraping
+httpx>=0.28,<1.0
+beautifulsoup4>=4.12,<5.0
+lxml>=5.3,<7.0
+playwright>=1.50,<2.0
+
+# Retry / resilience
+tenacity>=9.0,<10.0
+
+# Scheduling
+APScheduler>=3.11,<4.0
+
+# NLP / LLM
+openai>=1.60,<2.0
+
+groq>=0.31,<1.0
+# Email
+# SMTP itself is provided by Python's standard library.
+
+# Testing
+pytest>=8.3,<9.0
+pytest-asyncio>=0.25,<1.0
+
+# Optional development tooling
+ruff>=0.9,<1.0
