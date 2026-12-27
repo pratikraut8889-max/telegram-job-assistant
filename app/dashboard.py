@@ -1,12 +1,10 @@
 from __future__ import annotations
 
-import asyncio
+import hashlib
 import sys
 from pathlib import Path
 
-# Add project root to Python path so "app.*" imports work.
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
@@ -15,85 +13,41 @@ import streamlit as st
 from sqlalchemy import create_engine, text
 
 from app.config import settings
-from app.services.enrichment_service import EnrichmentWorker
-from pathlib import Path
+from app.db.database import initialize_database
+from app.db.repository import JobRepository
+from app.enrichment.service import JobEnrichmentService
+from app.services.manual_application_service import ManualApplicationService
 
-from app.services.manual_application_service import (
-    ManualApplicationService,
-)
-
-
-
-# ---------------------------------------------------------
-# Page configuration
-# ---------------------------------------------------------
-
-st.set_page_config(
-    page_title="Autonomous Job Application Dashboard",
-    page_icon="💼",
-    layout="wide",
-)
-
-st.title("💼 Autonomous Job Application System")
-st.caption("Telegram → Groq → SQLite → Enrichment → Email")
-
-# Single refresh button.
-if st.button("🔄 Refresh Dashboard"):
-    st.rerun()
+st.set_page_config(page_title="Telegram Job Assistant", page_icon="💼", layout="wide")
+initialize_database()
 
 
-# ---------------------------------------------------------
-# Tabs
-# ---------------------------------------------------------
-
-tab_overview, tab_enrichment, tab_applications, tab_logs = st.tabs(
-    [
-        "📊 Overview",
-        "🔎 Enrichment",
-        "📨 Applications",
-        "📜 Logs",
-    ]
-)
+@st.cache_resource
+def get_engine():
+    connect_args = {"check_same_thread": False} if settings.database_url.startswith("sqlite") else {}
+    return create_engine(settings.database_url, connect_args=connect_args, pool_pre_ping=True)
 
 
-# ---------------------------------------------------------
-# Database
-# ---------------------------------------------------------
-
-engine = create_engine(
-    settings.database_url,
-    connect_args=(
-        {"check_same_thread": False}
-        if settings.database_url.startswith("sqlite")
-        else {}
-    ),
-)
+engine = get_engine()
 
 
-# ---------------------------------------------------------
-# Data loaders
-# ---------------------------------------------------------
+def local_path(path: Path) -> Path:
+    path = Path(path)
+    return path if path.is_absolute() else PROJECT_ROOT / path
+
 
 def load_jobs() -> pd.DataFrame:
     query = text(
         """
         SELECT
-            id,
-            company_name,
-            role,
-            required_skills,
-            experience_level,
-            application_email,
-            application_url,
-            source_channel,
-            status,
-            created_at
+            id, job_id, company_name, role, required_skills,
+            experience_level, application_email, application_url,
+            company_domain, source_channel, source_message_id,
+            source_text, status, failure_reason, created_at, updated_at
         FROM jobs
         ORDER BY created_at DESC
-        LIMIT 200
         """
     )
-
     with engine.connect() as conn:
         return pd.read_sql(query, conn)
 
@@ -102,782 +56,302 @@ def load_applications() -> pd.DataFrame:
     query = text(
         """
         SELECT
-            a.id,
-            j.company_name,
-            j.role,
-            a.recipient_email,
-            a.status,
-            a.scheduled_at,
-            a.sent_at,
-            a.error_message
-        FROM application_attempts a
-        LEFT JOIN jobs j
-            ON j.id = a.job_id
+            a.id, a.job_id, j.company_name, j.role,
+            a.recipient_email, a.status, a.created_at,
+            a.sent_at, a.error_message
+        FROM application_attempts AS a
+        LEFT JOIN jobs AS j ON j.id = a.job_id
         ORDER BY a.created_at DESC
-        LIMIT 200
         """
     )
-
     with engine.connect() as conn:
         return pd.read_sql(query, conn)
 
 
-def load_job_status_counts() -> pd.DataFrame:
-    query = text(
-        """
-        SELECT
-            status,
-            COUNT(*) AS count
-        FROM jobs
-        GROUP BY status
-        ORDER BY count DESC
-        """
-    )
-
-    with engine.connect() as conn:
-        return pd.read_sql(query, conn)
-
-
-def load_logs(lines: int = 200) -> str:
-    path = Path(settings.log_file)
-
+def load_logs(lines: int = 300) -> str:
+    path = local_path(settings.log_file)
     if not path.exists():
-        return "No log file found."
+        return "No log file found yet."
+    return "\n".join(path.read_text(encoding="utf-8", errors="replace").splitlines()[-lines:])
 
-    content = path.read_text(
-        encoding="utf-8",
-        errors="replace",
+
+def readable(value) -> str:
+    if value is None or pd.isna(value):
+        return "Not provided"
+    text_value = str(value).strip()
+    return text_value if text_value else "Not provided"
+
+
+def upload_resume() -> Path:
+    resume_path = local_path(settings.resume_path)
+    resume_path.parent.mkdir(parents=True, exist_ok=True)
+    uploaded = st.file_uploader(
+        "Upload or replace your resume (PDF)",
+        type=["pdf"],
+        key="resume_upload",
+        help="Your PDF is saved locally and excluded from Git.",
     )
+    if uploaded is not None:
+        payload = uploaded.getvalue()
+        digest = hashlib.sha256(payload).hexdigest()
+        if st.session_state.get("resume_upload_hash") != digest:
+            if not payload.startswith(b"%PDF-"):
+                st.error("The uploaded file does not appear to be a valid PDF.")
+            else:
+                resume_path.write_bytes(payload)
+                st.session_state["resume_upload_hash"] = digest
+                st.success(f"Resume saved locally: {resume_path.name}")
 
-    return "\n".join(content.splitlines()[-lines:])
+    if resume_path.exists() and resume_path.is_file():
+        st.caption(f"Active resume: {resume_path.name}")
+    else:
+        st.warning("No resume found. Upload a PDF before sending an application.")
+    return resume_path
 
 
-# ---------------------------------------------------------
-# Load common data
-# ---------------------------------------------------------
+st.title("💼 Telegram Job Assistant")
+st.caption("Telegram → Groq extraction → SQLite + CSV → review one job → optional manual email")
+st.info(
+    "Jobs are collected and saved automatically. Email generation, enrichment, and sending happen only for the job you select. "
+    f"Email dry-run is currently {'ON — no email will be sent' if settings.email_dry_run else 'OFF — SMTP sending is enabled'}."
+)
 
-jobs = pd.DataFrame()
-applications = pd.DataFrame()
-status_df = pd.DataFrame()
+if st.button("🔄 Refresh inbox", type="secondary"):
+    st.rerun()
 
-database_error: str | None = None
+tab_inbox, tab_history, tab_logs = st.tabs(["📥 Job Inbox", "📨 Application History", "📜 Logs"])
 
-try:
+with tab_inbox:
     jobs = load_jobs()
-    applications = load_applications()
-    status_df = load_job_status_counts()
-
-except Exception as exc:
-    database_error = str(exc)
-
-
-# ---------------------------------------------------------
-# OVERVIEW TAB
-# ---------------------------------------------------------
-
-with tab_overview:
-
-    st.subheader("Pipeline")
-
-    if database_error:
-        st.error(f"Database error: {database_error}")
-
-    status_counts: dict[str, int] = {}
-
-    if not status_df.empty:
-        status_counts = {
-            str(row["status"]).upper(): int(row["count"])
-            for _, row in status_df.iterrows()
-        }
-
-    pending = status_counts.get("PENDING", 0)
-    enriched = status_counts.get("ENRICHED", 0)
-    queued_jobs = status_counts.get("QUEUED", 0)
-    applied = status_counts.get("APPLIED", 0)
-    failed_jobs = status_counts.get("FAILED", 0)
-
-    pipeline_cols = st.columns(5)
-
-    pipeline_cols[0].metric(
-        "Pending",
-        pending,
+    st.subheader("All Telegram jobs")
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Jobs in database", len(jobs))
+    c2.metric(
+        "Need review",
+        int(jobs["status"].astype(str).str.upper().isin(["PENDING", "ENRICHED", "FAILED"]).sum())
+        if not jobs.empty else 0,
     )
-
-    pipeline_cols[1].metric(
-        "Enriched",
-        enriched,
-    )
-
-    pipeline_cols[2].metric(
-        "Queued",
-        queued_jobs,
-    )
-
-    pipeline_cols[3].metric(
+    c3.metric(
         "Applied",
-        applied,
+        int((jobs["status"].astype(str).str.upper() == "APPLIED").sum())
+        if not jobs.empty else 0,
     )
-
-    pipeline_cols[4].metric(
-        "Failed",
-        failed_jobs,
-    )
-
-    st.divider()
-
-    # -----------------------------------------------------
-    # Application metrics
-    # -----------------------------------------------------
-
-    queued = 0
-    sent = 0
-    failed = 0
-
-    if not applications.empty:
-        application_status = (
-            applications["status"]
-            .astype(str)
-            .str.upper()
-        )
-
-        queued = int(
-            (application_status == "QUEUED").sum()
-        )
-
-        sent = int(
-            (application_status == "SENT").sum()
-        )
-
-        failed = int(
-            (application_status == "FAILED").sum()
-        )
-
-    total_jobs = len(jobs)
-
-    metric_cols = st.columns(4)
-
-    metric_cols[0].metric(
-        "Total Jobs",
-        total_jobs,
-    )
-
-    metric_cols[1].metric(
-        "Applications Queued",
-        queued,
-    )
-
-    metric_cols[2].metric(
-        "Applications Sent",
-        sent,
-    )
-
-    metric_cols[3].metric(
-        "Application Failures",
-        failed,
-    )
-
-    # -----------------------------------------------------
-    # System health
-    # -----------------------------------------------------
-
-    st.subheader("System Health")
-
-    health_cols = st.columns(3)
-
-    # Database
-    try:
-        with engine.connect() as conn:
-            conn.execute(text("SELECT 1"))
-
-        health_cols[0].success(
-            "🟢 Database: HEALTHY"
-        )
-
-    except Exception as exc:
-        health_cols[0].error(
-            f"🔴 Database: ERROR\n{exc}"
-        )
-
-    # Groq
-    log_text = load_logs(500)
-
-    if "429 Too Many Requests" in log_text:
-        health_cols[1].warning(
-            "🟡 Groq: RATE LIMITED"
-        )
-    elif "api.groq.com" in log_text:
-        health_cols[1].success(
-            "🟢 Groq: ACTIVE"
-        )
-    else:
-        health_cols[1].info(
-            "⚪ Groq: NO RECENT ACTIVITY"
-        )
-
-    # Telegram
-    if "Telegram job listener started" in log_text:
-        health_cols[2].success(
-            "🟢 Telegram: RUNNING"
-        )
-    elif "Telegram connected" in log_text:
-        health_cols[2].warning(
-            "🟡 Telegram: CONNECTED"
-        )
-    else:
-        health_cols[2].warning(
-            "⚪ Telegram: UNKNOWN"
-        )
-
-    # -----------------------------------------------------
-    # Jobs
-    # -----------------------------------------------------
-
-    st.subheader("Recent Jobs")
 
     if jobs.empty:
-        st.info("No jobs stored yet.")
+        st.warning("No jobs have been collected yet. Start the Telegram listener with python -m app.main.")
     else:
+        search_text = st.text_input("Search company, role, skill, or channel")
+        statuses = sorted(jobs["status"].fillna("PENDING").astype(str).str.upper().unique().tolist())
+        selected_statuses = st.multiselect("Filter by status", statuses, default=statuses)
+
+        visible = jobs.copy()
+        visible["status_display"] = visible["status"].astype(str).str.upper()
+        visible = visible[visible["status_display"].isin(selected_statuses)]
+        if search_text.strip():
+            searchable = (
+                visible["company_name"].fillna("").astype(str) + " "
+                + visible["role"].fillna("").astype(str) + " "
+                + visible["required_skills"].fillna("").astype(str) + " "
+                + visible["source_channel"].fillna("").astype(str)
+            )
+            visible = visible[
+                searchable.str.contains(search_text.strip(), case=False, regex=False)
+            ]
+
+        table_columns = [
+            "id", "company_name", "role", "required_skills",
+            "experience_level", "application_email", "application_url",
+            "source_channel", "status_display", "created_at",
+        ]
         st.dataframe(
-            jobs,
-            use_container_width=True,
+            visible[table_columns],
+            width="stretch",
             hide_index=True,
-        )
-
-
-# ---------------------------------------------------------
-# ENRICHMENT TAB
-# ---------------------------------------------------------
-
-with tab_enrichment:
-
-    st.subheader("🔎 Job Enrichment")
-
-    st.write(
-        "Find missing company, domain, application URL, "
-        "and application email information."
-    )
-
-    try:
-        enrichment_jobs = load_jobs()
-
-        pending_jobs = enrichment_jobs[
-            enrichment_jobs["status"]
-            .astype(str)
-            .str.upper()
-            == "PENDING"
-        ].copy()
-
-        total_pending = len(pending_jobs)
-
-        missing_company = int(
-            pending_jobs["company_name"].isna().sum()
-        )
-
-        missing_email = int(
-            pending_jobs["application_email"].isna().sum()
-        )
-
-        missing_url = int(
-            pending_jobs["application_url"].isna().sum()
-        )
-
-        c1, c2, c3, c4 = st.columns(4)
-
-        c1.metric(
-            "Pending Jobs",
-            total_pending,
-        )
-
-        c2.metric(
-            "Missing Company",
-            missing_company,
-        )
-
-        c3.metric(
-            "Missing Email",
-            missing_email,
-        )
-
-        c4.metric(
-            "Missing Application URL",
-            missing_url,
+            column_config={
+                "id": st.column_config.NumberColumn("ID", width="small"),
+                "company_name": st.column_config.TextColumn("Company"),
+                "role": st.column_config.TextColumn("Role"),
+                "application_url": st.column_config.LinkColumn("Application URL"),
+                "status_display": st.column_config.TextColumn("Status"),
+            },
         )
 
         st.divider()
-
-        if total_pending == 0:
-
-            st.success(
-                "✅ No pending jobs require enrichment."
+        st.subheader("Preview and apply to one selected job")
+        selection_source = visible if not visible.empty else jobs
+        labels = {
+            int(row["id"]): (
+                f"#{int(row['id'])} · {readable(row['company_name'])} — "
+                f"{readable(row['role'])} [{readable(row['status']).upper()}]"
             )
+            for _, row in selection_source.iterrows()
+        }
+        selected_id = st.selectbox(
+            "Choose a job to inspect",
+            options=list(labels.keys()),
+            format_func=lambda value: labels[value],
+            key="selected_job_id",
+        )
+        selected = jobs.loc[jobs["id"] == selected_id].iloc[0]
 
-        else:
+        left, right = st.columns([2, 1])
+        with left:
+            st.markdown(f"### {readable(selected['role'])}")
+            st.write(f"**Company:** {readable(selected['company_name'])}")
+            st.write(f"**Skills:** {readable(selected['required_skills'])}")
+            st.write(f"**Experience:** {readable(selected['experience_level'])}")
+            st.write(f"**Status:** {readable(selected['status']).upper()}")
+            st.write(f"**Source channel:** {readable(selected['source_channel'])}")
+            st.write(f"**Application email:** {readable(selected['application_email'])}")
+            st.write(f"**Company domain:** {readable(selected['company_domain'])}")
+            application_url = readable(selected["application_url"])
+            if application_url != "Not provided" and application_url.startswith(("https://", "http://")):
+                st.link_button("Open official application page", application_url)
+        with right:
+            resume_path = upload_resume()
+            st.caption(f"Email duplicate protection: {settings.duplicate_window_days} days")
 
-            st.warning(
-                f"{total_pending} jobs are waiting for enrichment."
+        with st.expander("Original Telegram post", expanded=True):
+            source_text = readable(selected["source_text"])
+            st.text(source_text if source_text != "Not provided" else "Original post text was not stored for this record.")
+
+        with st.expander("Enrich this selected job only"):
+            st.caption(
+                "Enrichment checks the application URL and company domain already present in this job. "
+                "Some websites block automated access; no access controls are bypassed."
             )
-
-            st.dataframe(
-                pending_jobs[
-                    [
-                        "id",
-                        "company_name",
-                        "role",
-                        "application_email",
-                        "application_url",
-                        "source_channel",
-                        "created_at",
-                    ]
-                ],
-                use_container_width=True,
-                hide_index=True,
-            )
-
-            st.divider()
-
-            enrichment_limit = st.number_input(
-                "Jobs to process",
-                min_value=1,
-                max_value=50,
-                value=min(10, total_pending),
-                step=1,
-            )
-
-            if st.button(
-                "🚀 Run Enrichment",
-                type="primary",
-                use_container_width=True,
-            ):
-
-                progress = st.progress(0)
-                status_message = st.empty()
-
-                status_message.info(
-                    f"Enriching up to {enrichment_limit} jobs..."
-                )
-
+            if st.button("🔎 Enrich selected job", key=f"enrich_{selected_id}"):
                 try:
-                    worker = EnrichmentWorker()
-
-                    processed = asyncio.run(
-                        worker.run_once(
-                            limit=int(enrichment_limit)
-                        )
-                    )
-
-                    progress.progress(100)
-
-                    status_message.success(
-                        f"✅ Enrichment finished. "
-                        f"{processed} jobs processed."
-                    )
-
-                    st.rerun()
-
+                    repository = JobRepository()
+                    job_record = repository.get_by_id(int(selected_id))
+                    if job_record is None:
+                        st.error("Job no longer exists.")
+                    else:
+                        service = JobEnrichmentService(repository)
+                        with st.spinner("Checking the selected job's official pages..."):
+                            success = service.enrich(job_record)
+                        if success:
+                            st.success("Selected job enrichment completed. Review any discovered email before sending.")
+                        else:
+                            st.warning("Could not enrich this job. Existing job details have been retained.")
+                        st.rerun()
                 except Exception as exc:
+                    st.error(f"Enrichment failed: {exc}")
 
-                    progress.progress(100)
+        st.markdown("### ✉️ Generate and review an email")
+        current_job_id = int(selected_id)
+        if st.session_state.get("email_preview_job_id") != current_job_id:
+            st.session_state.pop("email_preview_body", None)
+            st.session_state["email_preview_job_id"] = current_job_id
 
-                    status_message.error(
-                        f"❌ Enrichment failed: {exc}"
-                    )
+        if st.button("✍️ Generate email preview with Groq", type="primary", key=f"generate_{current_job_id}"):
+            try:
+                service = ManualApplicationService()
+                with st.spinner("Generating a draft for this selected job..."):
+                    draft = service.generate_preview(current_job_id)
+                st.session_state["email_preview_body"] = draft
+                st.success("Draft generated. Review and edit it before sending.")
+            except Exception as exc:
+                st.error(f"Could not generate email: {exc}")
 
-    except Exception as exc:
-
-        st.error(
-            f"Unable to load enrichment data: {exc}"
-        )
-
-
-# ---------------------------------------------------------
-# APPLICATIONS TAB
-# ---------------------------------------------------------
-
-# ---------------------------------------------------------
-# APPLICATIONS TAB
-# ---------------------------------------------------------
-
-with tab_applications:
-
-    st.subheader("📨 Applications")
-
-    # -----------------------------------------------------
-    # Resume upload
-    # -----------------------------------------------------
-
-    st.markdown("### 📄 Resume")
-
-    resume_path = Path(settings.resume_path)
-
-    uploaded_resume = st.file_uploader(
-        "Upload your resume (PDF)",
-        type=["pdf"],
-        key="resume_uploader",
-    )
-
-    if uploaded_resume is not None:
-        resume_path.parent.mkdir(
-            parents=True,
-            exist_ok=True,
-        )
-
-        resume_path.write_bytes(
-            uploaded_resume.getbuffer()
-        )
-
-        st.success(
-            f"✅ Active resume: {resume_path.name}"
-        )
-
-    elif resume_path.exists():
-        st.success(
-            f"✅ Active resume: {resume_path.name}"
-        )
-
-    else:
-        st.warning(
-            "⚠️ No resume uploaded yet."
-        )
+        preview_body = st.session_state.get("email_preview_body")
+        if preview_body:
+            st.caption("The recipient and email body are editable. Verify that the recipient is an official application/recruiting address.")
+            default_recipient = readable(selected["application_email"])
+            if default_recipient == "Not provided":
+                default_recipient = ""
+            recipient = st.text_input(
+                "Recruiter / application email",
+                value=default_recipient,
+                key=f"recipient_{current_job_id}",
+            )
+            subject = st.text_input(
+                "Subject",
+                value=f"Application for {readable(selected['role'])}",
+                key=f"subject_{current_job_id}",
+            )
+            body = st.text_area(
+                "Email body (editable)",
+                value=preview_body,
+                height=260,
+                key=f"body_{current_job_id}",
+            )
+            confirm = st.checkbox(
+                "I have checked the recipient, the email content, and the PDF resume.",
+                key=f"confirm_send_{current_job_id}",
+            )
+            if st.button(
+                "📤 Send email for this job",
+                type="primary",
+                disabled=not confirm,
+                key=f"send_{current_job_id}",
+            ):
+                try:
+                    service = ManualApplicationService()
+                    with st.spinner("Processing this one application..."):
+                        result = service.send_now(
+                            job_id=current_job_id,
+                            recipient_email=recipient,
+                            subject=subject,
+                            body=body,
+                            resume_path=resume_path,
+                        )
+                    if result.status == "sent":
+                        st.success(f"✅ {result.message}")
+                        st.session_state.pop("email_preview_body", None)
+                        st.session_state.pop("email_preview_job_id", None)
+                        st.rerun()
+                    elif result.status == "dry_run":
+                        st.warning(f"🧪 {result.message}")
+                    elif result.status == "duplicate":
+                        st.error(result.message)
+                    elif result.status == "failed":
+                        st.error(f"Email failed: {result.message}")
+                    else:
+                        st.error(result.message)
+                except Exception as exc:
+                    st.error(f"Application could not be processed: {exc}")
+        else:
+            st.caption("Generate a draft to review it before the send action becomes available.")
 
     st.divider()
-
-    # -----------------------------------------------------
-    # Find enriched jobs ready for application
-    # -----------------------------------------------------
-
-    st.markdown("### 🎯 Ready to Apply")
-
+    st.subheader("CSV export")
     try:
-        application_jobs = load_jobs()
-
-        application_jobs["status"] = (
-            application_jobs["status"]
-            .astype(str)
-            .str.upper()
-        )
-
-        # Only enriched jobs with an application email.
-        ready_jobs = application_jobs[
-            (application_jobs["status"] == "ENRICHED")
-            & (
-                application_jobs["application_email"]
-                .notna()
+        csv_path = local_path(settings.jobs_csv_path)
+        if st.button("🔄 Rebuild jobs.csv from SQLite", key="rebuild_csv"):
+            with st.spinner("Rebuilding CSV from all database jobs..."):
+                exported = JobRepository().export_all_to_csv()
+            st.success(f"CSV rebuilt: {exported.name}")
+            st.rerun()
+        if csv_path.exists():
+            st.download_button(
+                "⬇️ Download jobs.csv",
+                data=csv_path.read_bytes(),
+                file_name="jobs.csv",
+                mime="text/csv",
             )
-            & (
-                application_jobs["application_email"]
-                .astype(str)
-                .str.strip()
-                != ""
-            )
-        ].copy()
-
-        if ready_jobs.empty:
-
-            st.info(
-                "No enriched jobs with a valid application "
-                "email are available yet."
-            )
-
-            st.write(
-                "Go to **🔎 Enrichment** and run enrichment "
-                "for your pending jobs first."
-            )
-
+            st.caption(f"Local CSV mirror: {csv_path}")
         else:
-
-            # -------------------------------------------------
-            # Job selector
-            # -------------------------------------------------
-
-            ready_jobs["label"] = (
-                ready_jobs["company_name"]
-                .fillna("Unknown Company")
-                .astype(str)
-                + " — "
-                + ready_jobs["role"]
-                .fillna("Unknown Role")
-                .astype(str)
-                + " — "
-                + ready_jobs["application_email"]
-                .astype(str)
-            )
-
-            selected_label = st.selectbox(
-                "Select job",
-                ready_jobs["label"].tolist(),
-                key="application_job_selector",
-            )
-
-            selected_job = ready_jobs[
-                ready_jobs["label"] == selected_label
-            ].iloc[0]
-
-            selected_job_id = int(
-                selected_job["id"]
-            )
-
-            # -------------------------------------------------
-            # Job details
-            # -------------------------------------------------
-
-            st.markdown("### Job Details")
-
-            d1, d2 = st.columns(2)
-
-            with d1:
-
-                st.write(
-                    f"**Company:** "
-                    f"{selected_job['company_name']}"
-                )
-
-                st.write(
-                    f"**Role:** "
-                    f"{selected_job['role']}"
-                )
-
-                st.write(
-                    f"**Recruiter:** "
-                    f"{selected_job['application_email']}"
-                )
-
-            with d2:
-
-                st.write(
-                    f"**Source:** "
-                    f"{selected_job['source_channel']}"
-                )
-
-                application_url = (
-                    selected_job["application_url"]
-                )
-
-                if (
-                    pd.isna(application_url)
-                    or not str(application_url).strip()
-                ):
-                    st.write(
-                        "**Application URL:** Not found"
-                    )
-                else:
-                    st.write(
-                        f"**Application URL:** "
-                        f"{application_url}"
-                    )
-
-            st.divider()
-
-            # -------------------------------------------------
-            # Email
-            # -------------------------------------------------
-
-            st.markdown("### ✉️ Application Email")
-
-            # Store selected job ID.
-            st.session_state[
-                "selected_application_job_id"
-            ] = selected_job_id
-
-            # Generate preview button.
-            if st.button(
-                "✍️ Generate Email Preview",
-                use_container_width=True,
-                key="generate_email",
-            ):
-
-                try:
-
-                    from app.email.composer import (
-                        EmailComposer,
-                    )
-
-                    composer = EmailComposer()
-
-                    skills = None
-
-                    if "required_skills" in selected_job.index:
-                        raw_skills = selected_job[
-                            "required_skills"
-                        ]
-
-                        if not pd.isna(raw_skills):
-                            skills = str(raw_skills)
-
-                    preview_body = composer.compose(
-                        company_name=str(
-                            selected_job["company_name"]
-                        ),
-                        role=str(
-                            selected_job["role"]
-                        ),
-                        skills=skills,
-                    )
-
-                    st.session_state[
-                        "email_preview"
-                    ] = preview_body
-
-                    st.success(
-                        "✅ Email generated."
-                    )
-
-                except Exception as exc:
-
-                    st.error(
-                        f"Could not generate email: {exc}"
-                    )
-
-            # -------------------------------------------------
-            # Preview
-            # -------------------------------------------------
-
-            email_preview = st.session_state.get(
-                "email_preview"
-            )
-
-            if email_preview:
-
-                subject = (
-                    f"Application for "
-                    f"{selected_job['role']}"
-                )
-
-                st.text_input(
-                    "Subject",
-                    value=subject,
-                    disabled=True,
-                    key="email_subject_preview",
-                )
-
-                st.text_area(
-                    "Email body",
-                    value=email_preview,
-                    height=300,
-                    key="email_body_preview",
-                )
-
-                st.divider()
-
-                # -------------------------------------------------
-                # SEND BUTTON
-                # -------------------------------------------------
-
-                send_col1, send_col2 = st.columns(2)
-
-                with send_col1:
-
-                    if st.button(
-                        "📤 SEND EMAIL NOW",
-                        type="primary",
-                        use_container_width=True,
-                        key="send_email_now",
-                    ):
-
-                        if not resume_path.exists():
-
-                            st.error(
-                                "Please upload your PDF resume first."
-                            )
-
-                        elif (
-                            resume_path.suffix.lower()
-                            != ".pdf"
-                        ):
-
-                            st.error(
-                                "Resume must be a PDF."
-                            )
-
-                        else:
-
-                            try:
-
-                                from app.services.manual_application_service import (
-                                    ManualApplicationService,
-                                )
-
-                                service = (
-                                    ManualApplicationService()
-                                )
-
-                                success, result = (
-                                    service.send_now(
-                                        job_id=selected_job_id,
-                                        resume_path=resume_path,
-                                    )
-                                )
-
-                                if success:
-
-                                    if settings.email_dry_run:
-
-                                        st.warning(
-                                            "🧪 DRY RUN ENABLED — "
-                                            "the email was NOT actually "
-                                            "sent."
-                                        )
-
-                                        st.success(
-                                            "✅ Email pipeline completed."
-                                        )
-
-                                    else:
-
-                                        st.success(
-                                            "✅ EMAIL SENT SUCCESSFULLY."
-                                        )
-
-                                    # Clear preview.
-                                    st.session_state.pop(
-                                        "email_preview",
-                                        None,
-                                    )
-
-                                else:
-
-                                    st.error(
-                                        f"❌ Email failed: {result}"
-                                    )
-
-                            except Exception as exc:
-
-                                st.error(
-                                    f"❌ Send failed: {exc}"
-                                )
-
-                with send_col2:
-
-                    if st.button(
-                        "🧹 Clear Preview",
-                        use_container_width=True,
-                        key="clear_email",
-                    ):
-
-                        st.session_state.pop(
-                            "email_preview",
-                            None,
-                        )
-
-                        st.rerun()
-
+            st.caption("The CSV is created automatically when new jobs are stored.")
     except Exception as exc:
+        st.warning(f"CSV export is unavailable: {exc}")
 
-        st.error(
-            f"Unable to load application jobs: {exc}"
-        )
-# ---------------------------------------------------------
-# LOGS TAB
-# ---------------------------------------------------------
+with tab_history:
+    st.subheader("Application attempts")
+    try:
+        applications = load_applications()
+        if applications.empty:
+            st.info("No application attempts yet.")
+        else:
+            applications["status"] = applications["status"].astype(str).str.upper()
+            st.dataframe(applications, width="stretch", hide_index=True)
+            sent = int((applications["status"] == "SENT").sum())
+            dry_runs = int((applications["status"] == "DRY_RUN").sum())
+            st.caption(f"Confirmed sent: {sent} · Dry runs (not sent): {dry_runs}")
+    except Exception as exc:
+        st.error(f"Could not load application history: {exc}")
 
 with tab_logs:
-
-    st.subheader("📜 Live Logs")
-
-    st.code(
-        load_logs(300),
-        language="text",
-    )
-
-    st.caption(
-        "Click Refresh Dashboard to load the latest logs."
-    )
+    st.subheader("Application logs")
+    st.code(load_logs(500), language="text")
+    st.caption("Refresh the dashboard to load the latest log entries.")

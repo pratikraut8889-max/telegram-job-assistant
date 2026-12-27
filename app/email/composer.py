@@ -8,125 +8,63 @@ from app.config import settings
 
 logger = logging.getLogger(__name__)
 
-
 EMAIL_SYSTEM_PROMPT = """
-You write concise professional job application emails.
+You write concise, honest, professional job application emails.
 
-The applicant is applying directly for the supplied role.
-
-Requirements:
-
-- Be polite and professional.
-- Mention the exact job title.
-- Mention the company.
-- Mention 1-3 relevant skills from the job posting.
-- Say that the resume is attached.
-- Do not invent experience, qualifications, employers,
-  projects, or achievements.
-- Do not claim that the applicant saw the job on a particular
-  website unless that information is supplied.
-- Keep the email below 180 words.
-- Return only the final email body.
-- Do not return analysis or reasoning.
+Rules:
+- Address the company and role using the supplied facts.
+- Be polite, direct, and natural.
+- Mention the resume attachment.
+- Use job skills only to explain why the role is relevant; do not claim
+  the applicant possesses a skill, qualification, degree, experience,
+  project, or achievement unless that applicant detail was supplied.
+- Never invent the applicant's name, background, experience, or contact details.
+- Do not say that the applicant has a particular number of years of experience.
+- Keep the body under 160 words.
+- Return only the email body, with no subject line or commentary.
 """
 
 
 class EmailComposer:
-    """Generate targeted application email bodies using Groq."""
+    """Generate an editable application email draft using Groq."""
 
     def __init__(self) -> None:
-        self.client = Groq(
-            api_key=settings.groq_api_key,
-        )
+        if not settings.groq_api_key:
+            raise RuntimeError("GROQ_API_KEY is not configured.")
+        self.client = Groq(api_key=settings.groq_api_key)
 
     def compose(
         self,
         company_name: str,
         role: str,
-        skills: str | None,
+        skills: str | None = None,
+        applicant_summary: str | None = None,
     ) -> str:
-
         prompt = f"""
 Company: {company_name}
 Role: {role}
-Relevant skills from job posting: {skills or "Not specified"}
+Skills/requirements mentioned in the posting: {skills or "Not specified"}
+Applicant facts explicitly provided: {applicant_summary or "None provided"}
 
-Write the final application email now.
-
-Return ONLY the email body.
+Write an application email that does not claim any unprovided applicant fact.
+If no applicant facts are provided, express interest in the position and refer
+to the attached resume for review rather than claiming particular skills.
+Return only the email body.
 """
-
-        logger.info(
-            "Generating email: company=%s role=%s",
-            company_name,
-            role,
-        )
+        logger.info("Generating application email draft: company=%s role=%s", company_name, role)
 
         response = self.client.chat.completions.create(
             model=settings.groq_model,
             messages=[
-                {
-                    "role": "system",
-                    "content": EMAIL_SYSTEM_PROMPT,
-                },
-                {
-                    "role": "user",
-                    "content": prompt,
-                },
+                {"role": "system", "content": EMAIL_SYSTEM_PROMPT},
+                {"role": "user", "content": prompt},
             ],
             reasoning_effort="low",
             max_completion_tokens=1200,
             temperature=0.3,
         )
 
-        message = response.choices[0].message
-        content = (message.content or "").strip()
-
+        content = (response.choices[0].message.content or "").strip()
         if not content:
-            logger.warning(
-                "Groq returned empty email content. "
-                "Trying fallback generation."
-            )
-
-            fallback_response = (
-                self.client.chat.completions.create(
-                    model=settings.groq_model,
-                    messages=[
-                        {
-                            "role": "system",
-                            "content": EMAIL_SYSTEM_PROMPT,
-                        },
-                        {
-                            "role": "user",
-                            "content": (
-                                f"Write ONLY a final job application "
-                                f"email for {role} at {company_name}. "
-                                f"Relevant skills: "
-                                f"{skills or 'not specified'}."
-                            ),
-                        },
-                    ],
-                    reasoning_effort="low",
-                    max_completion_tokens=1200,
-                    temperature=0.2,
-                )
-            )
-
-            content = (
-                fallback_response.choices[0]
-                .message.content
-                or ""
-            ).strip()
-
-        if not content:
-            raise ValueError(
-                "Groq returned an empty email body after retry"
-            )
-
-        logger.info(
-            "Email generated successfully: company=%s role=%s",
-            company_name,
-            role,
-        )
-
+            raise ValueError("Groq returned an empty email body. Please retry.")
         return content
