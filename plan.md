@@ -57,9 +57,10 @@ The current CI runs Python compilation and pytest. At the time this plan was add
 ### Stage 2 — Extraction quality and vacancy identity
 
 - [ ] Expand the job schema: location, work mode, employment type, experience range, salary, deadline, posting date, requisition ID, full description, and field-level evidence/confidence.
-- [ ] Use strict Groq JSON Schema structured output for supported configured models, while retaining a compatible fallback for unsupported models.
+- [x] Use strict Groq JSON Schema structured output for the configured GPT-OSS models and retain Pydantic validation after decoding.
+- [ ] Add a compatible best-effort/JSON-object fallback for unsupported models.
 - [ ] Store model ID, prompt version, and schema version with extraction results.
-- [ ] Treat Telegram content as untrusted input; it must not override extraction instructions.
+- [x] Treat Telegram content as untrusted input; it must not override extraction instructions.
 - [ ] Separate source-message identity from vacancy identity.
 - [ ] Link multiple Telegram source messages to one vacancy where appropriate.
 - [ ] Improve vacancy deduplication with company, requisition ID, role, location, and destination URL; do not merge merely because company and role match.

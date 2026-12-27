@@ -5,7 +5,7 @@ A local-first job inbox that reads job posts from configured Telegram channels, 
 ## Workflow
 
 1. The Telegram listener durably captures source posts in SQLite, runs an initial 48-hour backfill, then resumes from per-channel message checkpoints and watches for new posts. Groq extraction runs from a retryable queue.
-2. Groq parses likely job postings. Duplicates are ignored using a deterministic job identifier.
+2. Groq parses likely job postings using strict JSON Schema output on supported GPT-OSS models, followed by Pydantic validation. Duplicates are ignored using a deterministic job identifier.
 3. Every saved job is written to SQLite and upserted into \`data/jobs.csv\`. SQLite is the source of truth; CSV is a local export.
 4. The Streamlit dashboard shows the complete job inbox and the original Telegram post.
 5. The user selects one job, optionally runs enrichment for that job only, uploads/checks a PDF resume, and generates an editable email preview.
@@ -36,6 +36,8 @@ GROQ_FALLBACK_MODELS=openai/gpt-oss-120b
 You can alternatively use \`GROQ_API_KEYS\` for another comma-separated list, or use \`GROQ_MODELS\` to provide the complete ordered model list. The same shared key/model manager is used for job extraction and email drafting.
 
 Groq does not expose a reliable per-key quota balance that can be checked without making a request. After a real inference request, the manager reads the rate-limit headers (remaining requests/tokens and reset times), prefers combinations with observed headroom on later calls, and fails over when a key/model returns a rate limit or availability error. It does not send extra probe requests just to discover quota. The latest limits for the selected project and model are available in the Groq Console.
+
+Job extraction uses strict structured output, with all schema fields required and unavailable text fields represented as null. The parser still validates the decoded response with Pydantic, including the confidence range. Strict JSON Schema is supported by the configured GPT-OSS 20B and 120B models; verify support before selecting other models. See the Groq structured-output documentation.
 
 Important: Groq documents rate limits at the organization/project level, not per API key. Multiple keys in the same project do not multiply that project's free quota. Add keys from genuinely separate projects/accounts only where permitted by Groq's terms; this fallback is for resilience and quota-aware selection, not to bypass provider limits. Verify current model IDs and free-tier limits in the Groq Console before changing model settings.
 

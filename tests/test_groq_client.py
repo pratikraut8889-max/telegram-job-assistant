@@ -144,3 +144,55 @@ def test_unavailable_model_is_skipped_for_remaining_keys():
 
     assert result.choices[0].message.content == "ok"
     assert calls == [("key-one", "model-one"), ("key-one", "model-two")]
+
+
+def test_groq_extraction_schema_requires_all_fields_and_rejects_extras():
+    from app.nlp.schemas import groq_extracted_job_json_schema
+
+    schema = groq_extracted_job_json_schema()
+    properties = schema["properties"]
+
+    assert schema["type"] == "object"
+    assert schema["additionalProperties"] is False
+    assert set(schema["required"]) == set(properties)
+    assert properties["job_title"]["anyOf"] == [
+        {"type": "string"},
+        {"type": "null"},
+    ]
+    assert properties["required_skills"] == {
+        "type": "array",
+        "items": {"type": "string"},
+    }
+
+
+def test_extracted_job_still_validates_confidence_after_structured_output():
+    import pytest
+    from pydantic import ValidationError
+
+    from app.nlp.schemas import ExtractedJob
+
+    valid = ExtractedJob.model_validate({
+        "job_title": "Python Developer",
+        "company_name": "Example Ltd",
+        "required_skills": ["Python"],
+        "experience_level": None,
+        "application_url": None,
+        "application_email": None,
+        "company_domain": None,
+        "is_job": True,
+        "confidence": 0.9,
+    })
+    assert valid.job_title == "Python Developer"
+
+    with pytest.raises(ValidationError):
+        ExtractedJob.model_validate({
+            "job_title": None,
+            "company_name": None,
+            "required_skills": [],
+            "experience_level": None,
+            "application_url": None,
+            "application_email": None,
+            "company_domain": None,
+            "is_job": False,
+            "confidence": 1.5,
+        })
