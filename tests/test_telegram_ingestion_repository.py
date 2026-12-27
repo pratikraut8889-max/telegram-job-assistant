@@ -104,3 +104,11 @@ def test_queue_counts_report_durable_states(monkeypatch):
         datetime.now(timezone.utc),
     )
     assert repository.get_queue_counts() == {TelegramMessageStatus.PENDING.value: 1}
+
+
+def test_source_channel_identity_is_normalized_consistently():
+    from app.telegram.listener import normalize_channel_key
+
+    assert normalize_channel_key("@ThinkCareers") == "thinkcareers"
+    assert normalize_channel_key("https://t.me/thinkcareers") == "thinkcareers"
+    assert normalize_channel_key("thinkcareers") == "thinkcareers"

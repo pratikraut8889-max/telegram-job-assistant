@@ -77,6 +77,10 @@ Use **Archive this job** in the selected-job panel to remove an irrelevant or ex
 
 The app cannot generally delete posts published by other Telegram channels. Telegram deletion is controlled by the channel's ownership/admin permissions; being a subscriber is not enough. The archive action only changes your local job inbox and does not alter the original Telegram post.
 
+## Enrichment URL safety
+
+Enrichment accepts only HTTP(S) URLs on standard web ports, rejects literal or DNS-resolved non-public destinations, and validates each redirect destination before following it. This is a defense-in-depth pre-check, not complete protection against DNS rebinding: before allowing untrusted users to trigger server-side URL fetching, add connection-time IP pinning or equivalent outbound network controls. Never use this scraper against arbitrary URLs in a publicly exposed service without that additional control.
+
 ## Missing HR email or application link
 
 When both the HR/recruiting email and application URL are missing, use **Enrich selected job**. The app searches the company name for an official website/careers page. It uses SerpAPI when \`SERPAPI_API_KEY\` is configured; otherwise it tries DuckDuckGo HTML search without an API key (which may be rate-limited or blocked).
