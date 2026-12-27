@@ -39,11 +39,12 @@ class ManualApplicationService:
         if job is None:
             raise LookupError("Job not found.")
         composer = EmailComposer()
-        employer_is_confirmed = (
-            getattr(job, "employer_verification_status", "unverified") == "user_confirmed"
+        employer_is_verified = (
+            getattr(job, "employer_verification_status", "unverified")
+            in {"verified", "user_confirmed"}
         )
         return composer.compose(
-            company_name=job.company_name if employer_is_confirmed else None,
+            company_name=job.company_name if employer_is_verified else None,
             role=job.role,
             skills=job.required_skills,
             recruiter_name=None,
@@ -65,11 +66,14 @@ class ManualApplicationService:
             return ManualApplicationResult("rejected", "Enter a valid recruiter/application email address.")
         if (
             not job.company_name
-            or getattr(job, "employer_verification_status", "unverified") != "user_confirmed"
+            or getattr(job, "employer_verification_status", "unverified")
+            not in {"verified", "user_confirmed"}
         ):
+            summary = getattr(job, "employer_verification_summary", None)
+            reason = summary or "The automatic web checks did not establish a reliable company identity."
             return ManualApplicationResult(
                 "rejected",
-                "Confirm the employer name in the job details before sending. A search result or extracted company name is only a candidate, not user verification.",
+                f"Employer not verified automatically. {reason} Sending remains blocked until trustworthy web evidence is available.",
             )
         if not body or not body.strip():
             return ManualApplicationResult("rejected", "Generate and review an email before sending.")

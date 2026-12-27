@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import json
 import logging
 import re
+from datetime import datetime, timezone
 from urllib.parse import urlparse
 
 from app.db.models import JobStatus
@@ -9,6 +11,7 @@ from app.enrichment.company_links import OfficialCompanyLinkFinder
 from app.enrichment.contact_finder import choose_best_email, extract_emails
 from app.enrichment.recruiter_lookup import RecruiterLookup
 from app.enrichment.scraper import WebScraper
+from app.enrichment.verification import JobWebVerifier, serialize_evidence
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +59,7 @@ class JobEnrichmentService:
         self.scraper = WebScraper()
         self.company_link_finder = OfficialCompanyLinkFinder(scraper=self.scraper)
         self.recruiter_lookup = RecruiterLookup()
+        self.verifier = JobWebVerifier(scraper=self.scraper)
 
     @staticmethod
     def _domain_from_email(email: str | None) -> str | None:
@@ -181,15 +185,52 @@ class JobEnrichmentService:
                 discovered_careers = discovered_careers or official_links.careers_url
                 discovered_domain = discovered_domain or official_links.company_domain
 
-            employer_status = getattr(job, "employer_verification_status", "unverified") or "unverified"
-            if employer_status not in {"corroborated", "user_confirmed"} and (
-                company_name_candidate or recruiter_company_candidate or job.company_name
-            ):
-                employer_status = "candidate_found"
+            verification_name = (
+                company_name_candidate
+                or recruiter_company_candidate
+                or job.company_name
+            )
+            # The verifier uses the same checked scraper as enrichment. Search
+            # results discover candidate URLs; only fetched page content can verify.
+            self.verifier.scraper = self.scraper
+            verification = self.verifier.verify(
+                company_name=verification_name,
+                role=job.role,
+                application_email=discovered_email,
+                company_domain=discovered_domain,
+                company_website_url=discovered_website,
+                careers_url=discovered_careers,
+                application_url=discovered_url,
+            )
 
-            vacancy_status = getattr(job, "vacancy_verification_status", "unverified") or "unverified"
-            if vacancy_status != "user_confirmed" and discovered_url:
-                vacancy_status = "candidate_found"
+            prior_employer_status = getattr(job, "employer_verification_status", "unverified") or "unverified"
+            employer_status = verification.employer_status
+            if prior_employer_status == "user_confirmed" and employer_status != "verified":
+                employer_status = "user_confirmed"
+
+            prior_vacancy_status = getattr(job, "vacancy_verification_status", "unverified") or "unverified"
+            vacancy_status = verification.vacancy_status
+            if prior_vacancy_status == "user_confirmed" and vacancy_status != "verified":
+                vacancy_status = "user_confirmed"
+            vacancy_verified_url = verification.vacancy_url
+            if prior_vacancy_status == "user_confirmed" and not vacancy_verified_url:
+                vacancy_verified_url = getattr(job, "vacancy_verified_url", None)
+
+            verified_company_name = (
+                verification.company_name
+                if verification.employer_status == "verified"
+                else job.company_name
+            )
+            employer_verified_at = (
+                datetime.now(timezone.utc)
+                if verification.employer_status == "verified"
+                else getattr(job, "employer_verified_at", None)
+            )
+            vacancy_verified_at = (
+                datetime.now(timezone.utc)
+                if verification.vacancy_status == "verified"
+                else getattr(job, "vacancy_verified_at", None)
+            )
 
             updated = self.job_repository.update(
                 job.id,
@@ -205,15 +246,23 @@ class JobEnrichmentService:
                 company_name_candidate=company_name_candidate,
                 company_candidate_source=company_candidate_source,
                 company_candidate_source_url=company_candidate_source_url,
+                company_name=verified_company_name,
                 employer_verification_status=employer_status,
+                employer_verification_evidence=serialize_evidence(verification.employer_evidence),
+                employer_verification_summary=verification.employer_summary,
+                employer_verified_at=employer_verified_at,
                 vacancy_verification_status=vacancy_status,
+                vacancy_verified_url=vacancy_verified_url,
+                vacancy_verification_evidence=serialize_evidence(verification.vacancy_evidence),
+                vacancy_verification_summary=verification.vacancy_summary,
+                vacancy_verified_at=vacancy_verified_at,
                 status=JobStatus.ENRICHED,
                 failure_reason=None,
             )
 
             logger.info(
-                "Selected job enrichment complete: id=%s recruiter_found=%s company_candidate_found=%s careers_url_found=%s",
-                job.id, bool(recruiter_linkedin_url), bool(company_name_candidate), bool(discovered_careers),
+                "Selected job enrichment complete: id=%s recruiter_found=%s employer_status=%s vacancy_status=%s",
+                job.id, bool(recruiter_linkedin_url), employer_status, vacancy_status,
             )
             return updated is not None
 

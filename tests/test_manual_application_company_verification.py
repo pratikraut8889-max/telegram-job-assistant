@@ -38,16 +38,22 @@ def send(service, resume):
 def test_candidate_company_is_not_enough_to_send():
     result = send(make_service("Delphic Global", "candidate_found"), Path("resume.pdf"))
     assert result.status == "rejected"
-    assert "Confirm the employer name" in result.message
+    assert "not verified automatically" in result.message.lower()
 
 
-def test_corroborated_employer_still_needs_user_confirmation():
-    result = send(make_service("Delphic Global", "corroborated"), Path("resume.pdf"))
+def test_needs_review_company_is_not_enough_to_send():
+    result = send(make_service("Delphic Global", "needs_review"), Path("resume.pdf"))
     assert result.status == "rejected"
-    assert "user verification" in result.message
+    assert "web evidence" in result.message.lower()
 
 
-def test_user_confirmed_employer_passes_identity_gate():
+def test_automatically_verified_employer_passes_identity_gate():
+    result = send(make_service("Delphic Global", "verified"), Path("missing-resume.pdf"))
+    assert result.status == "rejected"
+    assert "Resume not found" in result.message
+
+
+def test_legacy_user_confirmed_records_remain_compatible():
     result = send(make_service("Delphic Global", "user_confirmed"), Path("missing-resume.pdf"))
     assert result.status == "rejected"
     assert "Resume not found" in result.message

@@ -1,9 +1,7 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import sys
-from datetime import datetime, timezone
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -20,12 +18,7 @@ from app.db.models import JobStatus
 from app.db.repository import JobRepository
 from app.db.telegram_repository import TelegramIngestionRepository
 from app.enrichment.service import JobEnrichmentService
-from app.services.job_verification import (
-    distinct_reviewed_families,
-    evidence_key,
-    is_http_url,
-    parse_reviewed_evidence,
-)
+from app.enrichment.verification import parse_evidence_json
 from app.services.manual_application_service import ManualApplicationService
 
 st.set_page_config(page_title="Telegram Job Assistant", page_icon="💼", layout="wide")
@@ -71,8 +64,10 @@ def load_jobs() -> pd.DataFrame:
             experience_level, application_email, application_url,
             company_domain, company_website_url, careers_url,
             recruiter_name, recruiter_linkedin_url, recruiter_company_candidate, recruiter_profile_source_url,
-            employer_verification_status, employer_evidence_reviewed, employer_verified_at,
-            vacancy_verification_status, vacancy_verified_url, vacancy_verified_at,
+            employer_verification_status, employer_verification_evidence,
+            employer_verification_summary, employer_verified_at,
+            vacancy_verification_status, vacancy_verified_url,
+            vacancy_verification_evidence, vacancy_verification_summary, vacancy_verified_at,
             source_channel, source_message_id, source_text,
             status, failure_reason, created_at, updated_at
         FROM jobs
@@ -129,58 +124,24 @@ def readable(value) -> str:
     return text_value if text_value else "Not provided"
 
 
-def build_employer_evidence(row, candidate_name: str) -> list[dict[str, str]]:
-    """Build source-family evidence records; links are leads to inspect, not automatic proof."""
-    evidence: list[dict[str, str]] = []
-    seen: set[tuple[str, str]] = set()
-
-    def add(family: str, label: str, url: str, detail: str) -> None:
-        clean_url = (url or "").strip()
-        if not is_http_url(clean_url) or (family, clean_url) in seen:
-            return
-        seen.add((family, clean_url))
-        evidence.append({
-            "key": evidence_key(family, clean_url),
-            "family": family,
-            "label": label,
-            "url": clean_url,
-            "detail": detail,
-        })
-
-    source_text = readable(row.get("source_text"))
-    channel = readable(row.get("source_channel"))
-    message_id = readable(row.get("source_message_id"))
-    if candidate_name and candidate_name.lower() in source_text.lower() and message_id.isdigit() and channel != "Not provided":
-        public_channel = channel.lstrip("@")
-        if not public_channel.startswith("-100"):
-            add("telegram_post", "Original Telegram post", f"https://t.me/{public_channel}/{message_id}",
-                "The post contains this employer name. Check the complete post and contact details.")
-
-    domain_source = readable(row.get("company_candidate_source_url"))
-    website_url = readable(row.get("company_website_url"))
-    domain_url = domain_source if domain_source != "Not provided" else website_url
-    if domain_url != "Not provided":
-        add("company_domain", "Company website / email domain", domain_url,
-            "Compare the domain, company identity, and recruiter email. A domain match alone is not proof.")
-
-    careers_url = readable(row.get("careers_url"))
-    if careers_url != "Not provided":
-        add("company_domain", "Company careers page", careers_url,
-            "A careers page is company-level evidence, not proof that this exact vacancy is active.")
-
-    recruiter_url = readable(row.get("recruiter_linkedin_url"))
-    recruiter_source = readable(row.get("recruiter_profile_source_url"))
-    profile_url = recruiter_url if recruiter_url != "Not provided" else recruiter_source
-    if profile_url != "Not provided":
-        add("recruiter_profile", "Recruiter professional profile", profile_url,
-            "Check the person's identity and whether their profile associates them with this employer.")
-
-    application_url = readable(row.get("application_url"))
-    if application_url != "Not provided":
-        add("vacancy_listing", "Application / vacancy page candidate", application_url,
-            "Check exact title, employer, location, and whether applications remain open.")
-
-    return evidence
+def render_verification_evidence(value) -> None:
+    """Render persisted web evidence returned by the automatic verifier."""
+    evidence = parse_evidence_json(value)
+    if not evidence:
+        st.caption("No fetched source evidence is available yet.")
+        return
+    for item in evidence:
+        label = str(item.get("label") or "Source")
+        url = str(item.get("url") or "").strip()
+        detail = str(item.get("detail") or "")
+        verified = bool(item.get("verified"))
+        marker = "✅" if verified else "ℹ️"
+        if url.startswith(("https://", "http://")):
+            st.markdown(f"{marker} **{label}** · [Open source]({url})")
+        else:
+            st.markdown(f"{marker} **{label}**")
+        if detail:
+            st.caption(detail)
 
 
 def upload_resume() -> Path:
@@ -244,10 +205,10 @@ with tab_inbox:
         v1, v2, v3, v4 = st.columns(4)
         employer_states = jobs["employer_verification_status"].fillna("unverified").astype(str).str.lower()
         vacancy_states = jobs["vacancy_verification_status"].fillna("unverified").astype(str).str.lower()
-        v1.metric("Employer candidates", int((employer_states == "candidate_found").sum()))
-        v2.metric("Corroborated", int((employer_states == "corroborated").sum()))
-        v3.metric("Employer confirmed", int((employer_states == "user_confirmed").sum()))
-        v4.metric("Vacancy confirmed", int((vacancy_states == "user_confirmed").sum()))
+        v1.metric("Employers verified", int(employer_states.isin(["verified", "user_confirmed"]).sum()))
+        v2.metric("Employers needing review", int(employer_states.isin(["candidate_found", "needs_review"]).sum()))
+        v3.metric("Vacancies verified", int(vacancy_states.isin(["verified", "user_confirmed"]).sum()))
+        v4.metric("Vacancies not found", int((vacancy_states == "not_found").sum()))
 
     if jobs.empty:
         st.warning("No jobs have been collected yet. Start the Telegram listener with python -m app.main.")
@@ -287,7 +248,7 @@ with tab_inbox:
         table_columns = [
             "id", "company_name", "role", "required_skills",
             "experience_level", "application_email", "application_url",
-            "careers_url", "source_channel", "status_display", "created_at",
+            "careers_url", "employer_verification_status", "source_channel", "status_display", "created_at",
         ]
         st.dataframe(
             visible[table_columns],
@@ -299,6 +260,7 @@ with tab_inbox:
                 "role": st.column_config.TextColumn("Role"),
                 "application_url": st.column_config.LinkColumn("Application URL"),
                 "careers_url": st.column_config.LinkColumn("Company careers"),
+                "employer_verification_status": st.column_config.TextColumn("Employer web check"),
                 "status_display": st.column_config.TextColumn("Status"),
             },
         )
@@ -336,12 +298,12 @@ with tab_inbox:
                 st.markdown(f"### {readable(selected['role'])}")
                 employer_state = readable(selected.get("employer_verification_status")).lower()
                 company_record = readable(selected["company_name"])
-                if employer_state == "user_confirmed":
-                    st.success(f"Employer confirmed by you: {company_record}")
+                if employer_state in {"verified", "user_confirmed"}:
+                    st.success(f"Employer verified: {company_record}")
                 elif company_record != "Not provided":
-                    st.warning(f"Employer name in record (not confirmed): {company_record}")
+                    st.warning(f"Employer candidate (not verified): {company_record}")
                 else:
-                    st.warning("Employer identity is not confirmed yet.")
+                    st.warning("Employer identity has not been verified by web checks yet.")
                 st.write(f"**Skills:** {readable(selected['required_skills'])}")
                 st.write(f"**Experience:** {readable(selected['experience_level'])}")
                 st.write(f"**Status:** {selected_status}")
@@ -380,7 +342,7 @@ with tab_inbox:
                 st.text(source_text if source_text != "Not provided" else "Original post text was not stored for this record.")
 
             with st.container(border=True):
-                st.subheader("🔐 Employer identity verification")
+                st.subheader("🌐 Automatic employer verification")
                 employer_status = readable(selected.get("employer_verification_status")).lower()
                 candidate = readable(selected.get("company_name_candidate"))
                 if candidate == "Not provided":
@@ -388,137 +350,43 @@ with tab_inbox:
                 if candidate == "Not provided":
                     candidate = readable(selected.get("company_name"))
 
-                status_names = {
-                    "unverified": "Unverified",
-                    "candidate_found": "Candidate found",
-                    "corroborated": "Corroborated",
-                    "user_confirmed": "User confirmed",
-                }
-                st.markdown(f"**Status:** {status_names.get(employer_status, 'Unverified')}")
-                if employer_status == "user_confirmed":
-                    st.success(f"Confirmed employer: {readable(selected['company_name'])}")
-                elif employer_status == "corroborated":
-                    st.info("Two or more independent evidence families were reviewed. Final employer confirmation is still required.")
-                elif candidate != "Not provided":
-                    st.warning(f"Employer candidate: {candidate}. Candidate status does not authorize sending.")
+                if employer_status in {"verified", "user_confirmed"}:
+                    st.success(f"Employer verified: {readable(selected.get('company_name'))}")
+                elif employer_status == "candidate_found":
+                    st.warning(f"Possible employer found: {candidate}. The fetched website did not establish a strong enough connection to the recruiter email or vacancy.")
+                elif employer_status == "needs_review":
+                    st.warning("The automatic web checks could not establish the employer identity.")
                 else:
-                    st.info("No employer candidate yet. Run enrichment or inspect the original post.")
+                    st.info("Web verification has not been run for this job yet.")
 
-                evidence = build_employer_evidence(selected, candidate)
-                reviewed = parse_reviewed_evidence(selected.get("employer_evidence_reviewed"))
-                if evidence:
-                    st.caption("Open each source yourself and tick only the sources that independently support the employer identity.")
-                    with st.form(key=f"employer_evidence_form_{selected_id}"):
-                        choices = {}
-                        for item in evidence:
-                            c_check, c_label, c_detail = st.columns([0.75, 1.7, 4.5])
-                            choices[item["key"]] = c_check.checkbox(
-                                "Supports",
-                                value=item["key"] in reviewed,
-                                key=f"evidence_{selected_id}_{item['key']}",
-                            )
-                            c_label.markdown(f"**{item['label']}**")
-                            c_detail.markdown(f"[Open source]({item['url']})  \n{item['detail']}")
-                        save_review = st.form_submit_button("Save evidence review")
-                    if save_review:
-                        selected_keys = {key for key, value in choices.items() if value}
-                        families = distinct_reviewed_families(evidence, selected_keys)
-                        next_status = employer_status
-                        if employer_status != "user_confirmed":
-                            if len(families) >= 2:
-                                next_status = "corroborated"
-                            elif candidate != "Not provided":
-                                next_status = "candidate_found"
-                            else:
-                                next_status = "unverified"
-                        JobRepository().update(
-                            int(selected_id),
-                            employer_evidence_reviewed=json.dumps(sorted(selected_keys)),
-                            employer_verification_status=next_status,
-                        )
-                        st.success(f"Saved review of {len(selected_keys)} source(s) across {len(families)} independent source family/families.")
-                        st.rerun()
-                else:
-                    st.info("No evidence links stored yet. Enrich this job to discover a company website or recruiter profile.")
-
-                st.markdown("#### Confirm the employer")
-                employer_default = readable(selected["company_name"]) if employer_status == "user_confirmed" else candidate
-                if employer_default == "Not provided":
-                    employer_default = ""
-                employer_input = st.text_input(
-                    "Employer name",
-                    value=employer_default,
-                    key=f"employer_name_{selected_id}",
+                employer_summary = readable(selected.get("employer_verification_summary"))
+                if employer_summary != "Not provided":
+                    st.write(employer_summary)
+                st.caption(
+                    "Search provider: Google via SerpAPI when SERPAPI_API_KEY is configured; otherwise DuckDuckGo. "
+                    "Search results discover pages only. The app checks fetched page content before marking an employer verified."
                 )
-                employer_ack = st.checkbox(
-                    "I independently checked the sources and confirm this is the employer for this job.",
-                    key=f"employer_ack_{selected_id}",
-                )
-                if st.button(
-                    "✅ Confirm employer",
-                    type="primary",
-                    disabled=not employer_ack or not employer_input.strip(),
-                    key=f"confirm_employer_{selected_id}",
-                ):
-                    JobRepository().update(
-                        int(selected_id),
-                        company_name=employer_input.strip(),
-                        employer_verification_status="user_confirmed",
-                        employer_verified_at=datetime.now(timezone.utc),
-                    )
-                    st.session_state.pop("email_preview_body", None)
-                    st.session_state.pop("email_preview_job_id", None)
-                    st.success("Employer confirmed. Generate a new email draft.")
-                    st.rerun()
+                render_verification_evidence(selected.get("employer_verification_evidence"))
 
             with st.container(border=True):
-                st.subheader("🎯 Exact vacancy verification")
+                st.subheader("🎯 Automatic exact-vacancy verification")
                 vacancy_status = readable(selected.get("vacancy_verification_status")).lower()
-                if vacancy_status == "user_confirmed":
-                    st.success("Exact vacancy confirmed by you.")
-                    confirmed_url = readable(selected.get("vacancy_verified_url"))
-                    if confirmed_url != "Not provided":
-                        st.markdown(f"[Open confirmed vacancy listing]({confirmed_url})")
-                    verified_at = readable(selected.get("vacancy_verified_at"))
-                    if verified_at != "Not provided":
-                        st.caption(f"Confirmed at: {verified_at}")
+                if vacancy_status in {"verified", "user_confirmed"}:
+                    st.success("Exact vacancy verified from the company website or a job page linked by its careers page.")
+                    verified_url = readable(selected.get("vacancy_verified_url"))
+                    if verified_url != "Not provided":
+                        st.link_button("Open verified vacancy listing", verified_url)
+                elif vacancy_status == "candidate_found":
+                    st.warning("A page appears to match this employer and role, but the app could not connect it to the official company website. It remains a candidate.")
+                elif vacancy_status == "not_found":
+                    st.info("No accessible role-specific vacancy page was verified. A company homepage or general careers page does not count.")
                 else:
-                    if vacancy_status == "candidate_found":
-                        st.warning("An application URL was discovered, but the exact vacancy is not confirmed.")
-                    else:
-                        st.info("Exact vacancy is not confirmed.")
-                    st.caption("A company homepage or general careers page is not an exact vacancy. Check the role-specific page against the Telegram post.")
-                vacancy_default = readable(selected.get("vacancy_verified_url"))
-                if vacancy_default == "Not provided":
-                    vacancy_default = readable(selected.get("application_url"))
-                if vacancy_default == "Not provided":
-                    vacancy_default = ""
-                with st.form(key=f"vacancy_form_{selected_id}"):
-                    vacancy_url = st.text_input("Exact role-specific vacancy URL", value=vacancy_default, key=f"vacancy_url_{selected_id}")
-                    vacancy_ack = st.checkbox(
-                        "I opened this exact job listing and checked the employer, role, location, and application status.",
-                        key=f"vacancy_ack_{selected_id}",
-                    )
-                    # Streamlit form values are sent to Python only when the form
-                    # is submitted. Do not disable this button based on values of
-                    # widgets inside the same form, or it can remain disabled forever.
-                    confirm_vacancy = st.form_submit_button("Confirm exact vacancy")
-                if confirm_vacancy:
-                    if not vacancy_ack:
-                        st.error("Tick the confirmation checkbox after reviewing the exact job listing.")
-                    elif not vacancy_url.strip():
-                        st.error("Enter the exact role-specific vacancy URL.")
-                    elif not is_http_url(vacancy_url):
-                        st.error("Enter a valid absolute HTTP or HTTPS vacancy URL.")
-                    else:
-                        JobRepository().update(
-                            int(selected_id),
-                            vacancy_verified_url=vacancy_url.strip(),
-                            vacancy_verification_status="user_confirmed",
-                            vacancy_verified_at=datetime.now(timezone.utc),
-                        )
-                        st.success("Exact vacancy marked as user-confirmed.")
-                        st.rerun()
+                    st.info("Exact vacancy lookup has not been completed yet.")
+
+                vacancy_summary = readable(selected.get("vacancy_verification_summary"))
+                if vacancy_summary != "Not provided":
+                    st.write(vacancy_summary)
+                render_verification_evidence(selected.get("vacancy_verification_evidence"))
 
             with st.expander("Archive / restore this job"):
                 if selected_status == "ARCHIVED":
@@ -546,15 +414,14 @@ with tab_inbox:
                             st.error(f"Could not archive this job: {exc}")
 
             with st.expander(
-                "Enrich this selected job only",
-                expanded=readable(selected["company_name"]) == "Not provided",
+                "🌐 Automatic web verification & enrichment",
+                expanded=readable(selected.get("employer_verification_status")).lower() not in {"verified", "user_confirmed"},
             ):
                 st.caption(
-                    "Checks supplied application links and known company pages. "
-                    "When both the HR email and application URL are missing, it also searches for the company's official website/careers portal. "
-                    "Search matches are suggestions to verify, not a guarantee that this vacancy remains open."
+                    "The app searches the web, fetches company and job pages, checks the recruiter email domain, "
+                    "and verifies an exact vacancy only when the role and employer match a company-hosted or company-linked page."
                 )
-                if st.button("🔎 Enrich selected job", key=f"enrich_{selected_id}"):
+                if st.button("🌐 Search web and verify this job", type="primary", key=f"enrich_{selected_id}"):
                     try:
                         repository = JobRepository()
                         job_record = repository.get_by_id(int(selected_id))
@@ -562,11 +429,12 @@ with tab_inbox:
                             st.error("Job no longer exists.")
                         else:
                             service = JobEnrichmentService(repository)
-                            with st.spinner("Checking job details and searching official company careers links..."):
+                            with st.spinner("Searching the web and checking fetched company/vacancy pages..."):
                                 success = service.enrich(job_record)
                             if success:
                                 st.session_state.pop("email_preview_body", None)
-                                st.success("Enrichment finished. Review the recruiter and employer candidates, confirm the company, then generate a fresh email draft.")
+                                st.session_state.pop("email_preview_job_id", None)
+                                st.success("Web checks completed. Employer and exact-vacancy statuses were saved with source evidence.")
                             else:
                                 st.warning("Could not enrich this job. Existing job details have been retained.")
                             st.rerun()
@@ -574,10 +442,17 @@ with tab_inbox:
                         st.error(f"Enrichment failed: {exc}")
 
             st.markdown("### ✉️ Generate and review an email")
-            if readable(selected.get("employer_verification_status")).lower() != "user_confirmed":
-                st.warning("Sending is blocked until you explicitly confirm the employer above.")
-            if readable(selected.get("vacancy_verification_status")).lower() != "user_confirmed":
-                st.info("Employer identity and vacancy identity are separate. The exact job listing is not user-confirmed; recheck the original post and recipient.")
+            employer_status_for_email = readable(selected.get("employer_verification_status")).lower()
+            if employer_status_for_email not in {"verified", "user_confirmed"}:
+                employer_reason = readable(selected.get("employer_verification_summary"))
+                st.warning(
+                    "Sending is blocked because automatic web checks have not verified the employer. "
+                    + (employer_reason if employer_reason != "Not provided" else "Run web verification above.")
+                )
+            else:
+                st.success("Employer identity has been verified from fetched web evidence. Review the recipient, email, and resume before sending.")
+            if readable(selected.get("vacancy_verification_status")).lower() not in {"verified", "user_confirmed"}:
+                st.info("The exact vacancy is not verified yet. The employer can be verified separately, but recheck the original Telegram post and recipient before applying.")
             current_job_id = int(selected_id)
             if st.session_state.get("email_preview_job_id") != current_job_id:
                 st.session_state.pop("email_preview_body", None)

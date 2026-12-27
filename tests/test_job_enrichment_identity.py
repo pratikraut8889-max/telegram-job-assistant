@@ -56,12 +56,27 @@ class FakeCompanyLinkFinder:
         )
 
 
+class FakeWebVerifier:
+    def verify(self, **kwargs):
+        return SimpleNamespace(
+            company_name="Delphic Global",
+            employer_status="verified",
+            employer_summary="Official company site matched the recruiter email domain.",
+            employer_evidence=[{"label": "Company website", "url": "https://www.delphic.in/"}],
+            vacancy_status="not_found",
+            vacancy_url=None,
+            vacancy_summary="No exact vacancy listing was found.",
+            vacancy_evidence=[],
+        )
+
+
 def test_email_domain_and_recruiter_profile_resolve_company_candidate():
     repository = FakeRepository()
     service = JobEnrichmentService(repository)
     service.scraper = FakeScraper()
     service.recruiter_lookup = FakeRecruiterLookup()
     service.company_link_finder = FakeCompanyLinkFinder()
+    service.verifier = FakeWebVerifier()
 
     job = SimpleNamespace(
         id=24,
@@ -92,4 +107,7 @@ def test_email_domain_and_recruiter_profile_resolve_company_candidate():
     assert fields["recruiter_linkedin_url"].endswith("sarthak-solanki-38ba97171")
     assert fields["company_website_url"] == "https://www.delphic.in/"
     assert fields["careers_url"] == "https://www.delphic.in/careers"
-    assert fields["company_name"] is not None if "company_name" in fields else True
+    assert fields["company_name"] == "Delphic Global"
+    assert fields["employer_verification_status"] == "verified"
+    assert "Official company site" in fields["employer_verification_summary"]
+    assert fields["vacancy_verification_status"] == "not_found"

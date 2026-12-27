@@ -90,9 +90,11 @@ The current CI runs Python compilation and pytest. At the time this plan was add
 - [x] When recruiter email exists but company is missing, search public professional results for a matching LinkedIn profile and employer clue; store candidates and evidence separately as unverified.
 - [x] Use a non-generic recruiter email domain to inspect the official homepage and extract a reviewable company-name candidate.
 - [x] Parse LinkedIn result titles such as "Person - Company | LinkedIn" to recover employer clues.
-- [x] Show employer candidates with source links and a persisted evidence checklist in the dashboard.
-- [x] Track employer identity separately through unverified, candidate found, corroborated, and user-confirmed states; only explicit user confirmation unlocks sending.
-- [x] Track exact vacancy verification separately; require the user to review a role-specific listing URL, never infer it from a company homepage.
+- [x] Automatically search for employer and exact-vacancy pages using the configured web-search provider (SerpAPI when configured, DuckDuckGo fallback otherwise).
+- [x] Fetch discovered pages and verify employer identity against visible page content and the recruiter email/company domain; search snippets alone never count as proof.
+- [x] Follow external ATS links only when linked from the company's own fetched careers page; distinguish verified exact vacancy URLs from unconnected job-board candidates.
+- [x] Show verification status, rationale, checked source URLs, and fetched evidence in the dashboard without requiring a manual employer-confirmation checkbox.
+- [x] Require automatic employer verification before email sending; keep manual review of recipient, message, and resume.
 - [ ] Parse visible text and mailto links, but only select explicitly recruiting-related email addresses.
 - [ ] Distinguish exact vacancy application links, company careers pages, and general company website candidates.
 - [ ] Add SSRF protections for user-supplied and search-discovered URLs: permit HTTP(S) only, reject loopback/private/link-local/reserved destinations, validate every redirect, and enforce connection-time destination checks to resist DNS rebinding.
@@ -107,7 +109,7 @@ The current CI runs Python compilation and pytest. At the time this plan was add
 - [x] Improve email-writing instructions with a professional greeting, role-specific opening, evidence-based fit, call to action, resume mention, closing/signature, and readable paragraph formatting.
 - [x] Allow a draft without a company name; use a neutral role-based opening rather than inventing an employer.
 - [ ] Generate drafts only from verified job facts and user-approved candidate facts.
-- [x] Require an explicitly confirmed company name before a manual application can be sent.
+- [x] Require an automatically verified employer identity before a manual application can be sent.
 - [ ] Keep recipient, subject, body, and PDF attachment editable and visible before sending.
 - [ ] Add safe send-attempt locking and timeout/ambiguous-result recovery to prevent accidental duplicate emails.
 - [ ] Distinguish SMTP acceptance from confirmed delivery.

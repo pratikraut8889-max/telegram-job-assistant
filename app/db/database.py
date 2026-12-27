@@ -47,9 +47,13 @@ def _migrate_job_company_links() -> None:
         "recruiter_profile_source_url": "TEXT",
         "employer_verification_status": "VARCHAR(30) NOT NULL DEFAULT 'unverified'",
         "employer_evidence_reviewed": "TEXT NOT NULL DEFAULT '[]'",
+        "employer_verification_evidence": "TEXT NOT NULL DEFAULT '[]'",
+        "employer_verification_summary": "TEXT",
         "employer_verified_at": "DATETIME",
         "vacancy_verification_status": "VARCHAR(30) NOT NULL DEFAULT 'unverified'",
         "vacancy_verified_url": "TEXT",
+        "vacancy_verification_evidence": "TEXT NOT NULL DEFAULT '[]'",
+        "vacancy_verification_summary": "TEXT",
         "vacancy_verified_at": "DATETIME",
     }
     with engine.begin() as connection:
