@@ -142,10 +142,23 @@ with tab_inbox:
     if jobs.empty:
         st.warning("No jobs have been collected yet. Start the Telegram listener with python -m app.main.")
     else:
+        show_closed_jobs = st.checkbox(
+            "Show applied and archived jobs",
+            value=False,
+            help="Off by default: completed applications and archived jobs are hidden from both the table and job selector.",
+        )
         search_text = st.text_input("Search company, role, skill, or channel")
-        statuses = sorted(jobs["status"].fillna("PENDING").astype(str).str.upper().unique().tolist())
-        default_statuses = [status for status in statuses if status != "ARCHIVED"] or statuses
-        selected_statuses = st.multiselect("Filter by status", statuses, default=default_statuses)
+        all_statuses = sorted(jobs["status"].fillna("PENDING").astype(str).str.upper().unique().tolist())
+        hidden_statuses = {"APPLIED", "ARCHIVED"}
+        statuses = all_statuses if show_closed_jobs else [
+            status for status in all_statuses if status not in hidden_statuses
+        ]
+        selected_statuses = st.multiselect(
+            "Filter by status",
+            statuses,
+            default=statuses,
+            key="job_status_filter",
+        )
 
         visible = jobs.copy()
         visible["status_display"] = visible["status"].astype(str).str.upper()
@@ -180,181 +193,191 @@ with tab_inbox:
             },
         )
 
-        st.divider()
-        st.subheader("Preview and apply to one selected job")
-        selection_source = visible if not visible.empty else jobs
-        labels = {
-            int(row["id"]): (
-                f"#{int(row['id'])} · {readable(row['company_name'])} — "
-                f"{readable(row['role'])} [{readable(row['status']).upper()}]"
-            )
-            for _, row in selection_source.iterrows()
-        }
-        selected_id = st.selectbox(
-            "Choose a job to inspect",
-            options=list(labels.keys()),
-            format_func=lambda value: labels[value],
-            key="selected_job_id",
-        )
-        selected = jobs.loc[jobs["id"] == selected_id].iloc[0]
-        selected_status = readable(selected["status"]).upper()
-
-        left, right = st.columns([2, 1])
-        with left:
-            st.markdown(f"### {readable(selected['role'])}")
-            st.write(f"**Company:** {readable(selected['company_name'])}")
-            st.write(f"**Skills:** {readable(selected['required_skills'])}")
-            st.write(f"**Experience:** {readable(selected['experience_level'])}")
-            st.write(f"**Status:** {selected_status}")
-            st.write(f"**Source channel:** {readable(selected['source_channel'])}")
-            st.write(f"**Application email:** {readable(selected['application_email'])}")
-            st.write(f"**Company domain:** {readable(selected['company_domain'])}")
-
-            application_url = readable(selected["application_url"])
-            if application_url != "Not provided" and application_url.startswith(("https://", "http://")):
-                st.link_button("Open official application page", application_url)
-
-            careers_url = readable(selected["careers_url"])
-            website_url = readable(selected["company_website_url"])
-            if careers_url != "Not provided" and careers_url.startswith(("https://", "http://")):
-                st.link_button("Open company careers page", careers_url)
-                st.caption("Company careers portal found by enrichment. Check that this exact vacancy is still listed.")
-            elif website_url != "Not provided" and website_url.startswith(("https://", "http://")):
-                st.link_button("Open company website", website_url)
-                st.caption("Official company website candidate found. Open it and look for Careers/Jobs; a role-specific application link was not confirmed.")
-
-        with right:
-            resume_path = upload_resume()
-            st.caption(f"Email duplicate protection: {settings.duplicate_window_days} days")
-
-        with st.expander("Original Telegram post", expanded=True):
-            source_text = readable(selected["source_text"])
-            st.text(source_text if source_text != "Not provided" else "Original post text was not stored for this record.")
-
-        with st.expander("Archive / restore this job"):
-            if selected_status == "ARCHIVED":
-                st.caption("This job is hidden from the inbox by default. Restore it to make it visible in the review queue again.")
-                if st.button("↩️ Restore this job", key=f"restore_{selected_id}"):
-                    try:
-                        JobRepository().restore(int(selected_id))
-                        st.success("Job restored to the review queue.")
-                        st.rerun()
-                    except Exception as exc:
-                        st.error(f"Could not restore this job: {exc}")
-            elif selected_status == "APPLIED":
-                st.info("This job has a recorded application and is kept visible for application history.")
+        if visible.empty:
+            if show_closed_jobs:
+                st.info("No jobs match the current search/status filters.")
             else:
-                st.caption(
-                    "Archiving removes this job from the default active-inbox view, but keeps the local SQLite/CSV record. "
-                    "The duplicate check will continue to recognize it during future Telegram backfills."
+                st.info(
+                    "No active jobs to review. Applied and archived jobs are hidden. "
+                    "Turn on 'Show applied and archived jobs' to inspect or restore them."
                 )
-                if st.button("📥 Archive this job", key=f"archive_{selected_id}"):
+        else:
+            st.divider()
+            st.subheader("Preview and apply to one selected job")
+            selection_source = visible if not visible.empty else jobs
+            labels = {
+                int(row["id"]): (
+                    f"#{int(row['id'])} · {readable(row['company_name'])} — "
+                    f"{readable(row['role'])} [{readable(row['status']).upper()}]"
+                )
+                for _, row in selection_source.iterrows()
+            }
+            selected_id = st.selectbox(
+                "Choose a job to inspect",
+                options=list(labels.keys()),
+                format_func=lambda value: labels[value],
+                key="selected_job_id",
+            )
+            selected = jobs.loc[jobs["id"] == selected_id].iloc[0]
+            selected_status = readable(selected["status"]).upper()
+
+            left, right = st.columns([2, 1])
+            with left:
+                st.markdown(f"### {readable(selected['role'])}")
+                st.write(f"**Company:** {readable(selected['company_name'])}")
+                st.write(f"**Skills:** {readable(selected['required_skills'])}")
+                st.write(f"**Experience:** {readable(selected['experience_level'])}")
+                st.write(f"**Status:** {selected_status}")
+                st.write(f"**Source channel:** {readable(selected['source_channel'])}")
+                st.write(f"**Application email:** {readable(selected['application_email'])}")
+                st.write(f"**Company domain:** {readable(selected['company_domain'])}")
+
+                application_url = readable(selected["application_url"])
+                if application_url != "Not provided" and application_url.startswith(("https://", "http://")):
+                    st.link_button("Open official application page", application_url)
+
+                careers_url = readable(selected["careers_url"])
+                website_url = readable(selected["company_website_url"])
+                if careers_url != "Not provided" and careers_url.startswith(("https://", "http://")):
+                    st.link_button("Open company careers page", careers_url)
+                    st.caption("Company careers portal found by enrichment. Check that this exact vacancy is still listed.")
+                elif website_url != "Not provided" and website_url.startswith(("https://", "http://")):
+                    st.link_button("Open company website", website_url)
+                    st.caption("Official company website candidate found. Open it and look for Careers/Jobs; a role-specific application link was not confirmed.")
+
+            with right:
+                resume_path = upload_resume()
+                st.caption(f"Email duplicate protection: {settings.duplicate_window_days} days")
+
+            with st.expander("Original Telegram post", expanded=True):
+                source_text = readable(selected["source_text"])
+                st.text(source_text if source_text != "Not provided" else "Original post text was not stored for this record.")
+
+            with st.expander("Archive / restore this job"):
+                if selected_status == "ARCHIVED":
+                    st.caption("This job is hidden from the inbox by default. Restore it to make it visible in the review queue again.")
+                    if st.button("↩️ Restore this job", key=f"restore_{selected_id}"):
+                        try:
+                            JobRepository().restore(int(selected_id))
+                            st.success("Job restored to the review queue.")
+                            st.rerun()
+                        except Exception as exc:
+                            st.error(f"Could not restore this job: {exc}")
+                elif selected_status == "APPLIED":
+                    st.info("This job has a recorded application and is kept visible for application history.")
+                else:
+                    st.caption(
+                        "Archiving removes this job from the default active-inbox view, but keeps the local SQLite/CSV record. "
+                        "The duplicate check will continue to recognize it during future Telegram backfills."
+                    )
+                    if st.button("📥 Archive this job", key=f"archive_{selected_id}"):
+                        try:
+                            JobRepository().archive(int(selected_id))
+                            st.success("Job archived. It is hidden from the default inbox view.")
+                            st.rerun()
+                        except Exception as exc:
+                            st.error(f"Could not archive this job: {exc}")
+
+            with st.expander("Enrich this selected job only"):
+                st.caption(
+                    "Checks supplied application links and known company pages. "
+                    "When both the HR email and application URL are missing, it also searches for the company's official website/careers portal. "
+                    "Search matches are suggestions to verify, not a guarantee that this vacancy remains open."
+                )
+                if st.button("🔎 Enrich selected job", key=f"enrich_{selected_id}"):
                     try:
-                        JobRepository().archive(int(selected_id))
-                        st.success("Job archived. It is hidden from the default inbox view.")
-                        st.rerun()
-                    except Exception as exc:
-                        st.error(f"Could not archive this job: {exc}")
-
-        with st.expander("Enrich this selected job only"):
-            st.caption(
-                "Checks supplied application links and known company pages. "
-                "When both the HR email and application URL are missing, it also searches for the company's official website/careers portal. "
-                "Search matches are suggestions to verify, not a guarantee that this vacancy remains open."
-            )
-            if st.button("🔎 Enrich selected job", key=f"enrich_{selected_id}"):
-                try:
-                    repository = JobRepository()
-                    job_record = repository.get_by_id(int(selected_id))
-                    if job_record is None:
-                        st.error("Job no longer exists.")
-                    else:
-                        service = JobEnrichmentService(repository)
-                        with st.spinner("Checking job details and searching official company careers links..."):
-                            success = service.enrich(job_record)
-                        if success:
-                            st.success("Enrichment finished. Review any email and company links before applying.")
+                        repository = JobRepository()
+                        job_record = repository.get_by_id(int(selected_id))
+                        if job_record is None:
+                            st.error("Job no longer exists.")
                         else:
-                            st.warning("Could not enrich this job. Existing job details have been retained.")
-                        st.rerun()
-                except Exception as exc:
-                    st.error(f"Enrichment failed: {exc}")
+                            service = JobEnrichmentService(repository)
+                            with st.spinner("Checking job details and searching official company careers links..."):
+                                success = service.enrich(job_record)
+                            if success:
+                                st.success("Enrichment finished. Review any email and company links before applying.")
+                            else:
+                                st.warning("Could not enrich this job. Existing job details have been retained.")
+                            st.rerun()
+                    except Exception as exc:
+                        st.error(f"Enrichment failed: {exc}")
 
-        st.markdown("### ✉️ Generate and review an email")
-        current_job_id = int(selected_id)
-        if st.session_state.get("email_preview_job_id") != current_job_id:
-            st.session_state.pop("email_preview_body", None)
-            st.session_state["email_preview_job_id"] = current_job_id
+            st.markdown("### ✉️ Generate and review an email")
+            current_job_id = int(selected_id)
+            if st.session_state.get("email_preview_job_id") != current_job_id:
+                st.session_state.pop("email_preview_body", None)
+                st.session_state["email_preview_job_id"] = current_job_id
 
-        if st.button("✍️ Generate email preview with Groq", type="primary", key=f"generate_{current_job_id}"):
-            try:
-                service = ManualApplicationService()
-                with st.spinner("Generating a draft for this selected job..."):
-                    draft = service.generate_preview(current_job_id)
-                st.session_state["email_preview_body"] = draft
-                st.success("Draft generated. Review and edit it before sending.")
-            except Exception as exc:
-                st.error(f"Could not generate email: {exc}")
-
-        preview_body = st.session_state.get("email_preview_body")
-        if preview_body:
-            st.caption("The recipient and email body are editable. Verify that the recipient is an official application/recruiting address.")
-            default_recipient = readable(selected["application_email"])
-            if default_recipient == "Not provided":
-                default_recipient = ""
-            recipient = st.text_input(
-                "Recruiter / application email",
-                value=default_recipient,
-                key=f"recipient_{current_job_id}",
-            )
-            subject = st.text_input(
-                "Subject",
-                value=f"Application for {readable(selected['role'])}",
-                key=f"subject_{current_job_id}",
-            )
-            body = st.text_area(
-                "Email body (editable)",
-                value=preview_body,
-                height=260,
-                key=f"body_{current_job_id}",
-            )
-            confirm = st.checkbox(
-                "I have checked the recipient, the email content, and the PDF resume.",
-                key=f"confirm_send_{current_job_id}",
-            )
-            if st.button(
-                "📤 Send email for this job",
-                type="primary",
-                disabled=not confirm,
-                key=f"send_{current_job_id}",
-            ):
+            if st.button("✍️ Generate email preview with Groq", type="primary", key=f"generate_{current_job_id}"):
                 try:
                     service = ManualApplicationService()
-                    with st.spinner("Processing this one application..."):
-                        result = service.send_now(
-                            job_id=current_job_id,
-                            recipient_email=recipient,
-                            subject=subject,
-                            body=body,
-                            resume_path=resume_path,
-                        )
-                    if result.status == "sent":
-                        st.success(f"✅ {result.message}")
-                        st.session_state.pop("email_preview_body", None)
-                        st.session_state.pop("email_preview_job_id", None)
-                        st.rerun()
-                    elif result.status == "dry_run":
-                        st.warning(f"🧪 {result.message}")
-                    elif result.status == "duplicate":
-                        st.error(result.message)
-                    elif result.status == "failed":
-                        st.error(f"Email failed: {result.message}")
-                    else:
-                        st.error(result.message)
+                    with st.spinner("Generating a draft for this selected job..."):
+                        draft = service.generate_preview(current_job_id)
+                    st.session_state["email_preview_body"] = draft
+                    st.success("Draft generated. Review and edit it before sending.")
                 except Exception as exc:
-                    st.error(f"Application could not be processed: {exc}")
-        else:
-            st.caption("Generate a draft to review it before the send action becomes available.")
+                    st.error(f"Could not generate email: {exc}")
+
+            preview_body = st.session_state.get("email_preview_body")
+            if preview_body:
+                st.caption("The recipient and email body are editable. Verify that the recipient is an official application/recruiting address.")
+                default_recipient = readable(selected["application_email"])
+                if default_recipient == "Not provided":
+                    default_recipient = ""
+                recipient = st.text_input(
+                    "Recruiter / application email",
+                    value=default_recipient,
+                    key=f"recipient_{current_job_id}",
+                )
+                subject = st.text_input(
+                    "Subject",
+                    value=f"Application for {readable(selected['role'])}",
+                    key=f"subject_{current_job_id}",
+                )
+                body = st.text_area(
+                    "Email body (editable)",
+                    value=preview_body,
+                    height=260,
+                    key=f"body_{current_job_id}",
+                )
+                confirm = st.checkbox(
+                    "I have checked the recipient, the email content, and the PDF resume.",
+                    key=f"confirm_send_{current_job_id}",
+                )
+                if st.button(
+                    "📤 Send email for this job",
+                    type="primary",
+                    disabled=not confirm,
+                    key=f"send_{current_job_id}",
+                ):
+                    try:
+                        service = ManualApplicationService()
+                        with st.spinner("Processing this one application..."):
+                            result = service.send_now(
+                                job_id=current_job_id,
+                                recipient_email=recipient,
+                                subject=subject,
+                                body=body,
+                                resume_path=resume_path,
+                            )
+                        if result.status == "sent":
+                            st.success(f"✅ {result.message}")
+                            st.session_state.pop("email_preview_body", None)
+                            st.session_state.pop("email_preview_job_id", None)
+                            st.rerun()
+                        elif result.status == "dry_run":
+                            st.warning(f"🧪 {result.message}")
+                        elif result.status == "duplicate":
+                            st.error(result.message)
+                        elif result.status == "failed":
+                            st.error(f"Email failed: {result.message}")
+                        else:
+                            st.error(result.message)
+                    except Exception as exc:
+                        st.error(f"Application could not be processed: {exc}")
+            else:
+                st.caption("Generate a draft to review it before the send action becomes available.")
+
 
     st.divider()
     st.subheader("CSV export")

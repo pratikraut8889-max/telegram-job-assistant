@@ -67,7 +67,7 @@ Open the local URL printed by Streamlit (normally \`http://localhost:8501\`).
 
 ## Inbox cleanup
 
-Use **Archive this job** in the selected-job panel to remove an irrelevant or expired post from the default active inbox. Archiving is reversible, keeps the row in SQLite and the CSV history, and keeps the deterministic duplicate record so Telegram backfills do not add the same post again. Select the **ARCHIVED** status filter to restore it.
+Use **Archive this job** in the selected-job panel to remove an irrelevant or expired post from the active inbox. Applied and archived jobs are hidden from the dashboard table and job selector by default. Turn on **Show applied and archived jobs** when you need to inspect or restore one. Archiving is reversible, keeps the row in SQLite and the CSV history, and keeps the deterministic duplicate record so Telegram backfills do not add the same post again.
 
 The app cannot generally delete posts published by other Telegram channels. Telegram deletion is controlled by the channel's ownership/admin permissions; being a subscriber is not enough. The archive action only changes your local job inbox and does not alter the original Telegram post.
 
