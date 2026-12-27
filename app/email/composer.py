@@ -23,8 +23,7 @@ Required structure:
 Use 3–5 short paragraphs with blank lines. Be concise, warm, confident and natural.
 Do not use a dense paragraph, bullets, emojis, clichés, fake enthusiasm, or filler.
 Never claim the applicant has any skill, qualification, degree, experience, project,
-or achievement unless explicitly provided in approved applicant facts. Job-post
-requirements are not evidence of applicant skills. Never invent any names.
+or achievement unless explicitly provided in approved applicant facts. Job-post requirements are not evidence of applicant skills. Never invent any names.
 Return only the email body, no subject line or commentary.
 """
 
