@@ -112,3 +112,25 @@ def test_source_channel_identity_is_normalized_consistently():
     assert normalize_channel_key("@ThinkCareers") == "thinkcareers"
     assert normalize_channel_key("https://t.me/thinkcareers") == "thinkcareers"
     assert normalize_channel_key("thinkcareers") == "thinkcareers"
+
+
+def test_dead_letter_can_be_manually_requeued(monkeypatch):
+    repository, factory = make_repository(monkeypatch)
+    repository.capture_message(
+        "channel",
+        99,
+        "Hiring frontend developer",
+        datetime.now(timezone.utc),
+    )
+    record_id = repository.get_due_messages()[0].id
+    assert repository.mark_processing(record_id)
+    assert repository.mark_retry(record_id, "Too many failures", max_attempts=1) == TelegramMessageStatus.DEAD_LETTER
+
+    assert repository.retry_dead_letter(record_id)
+    with factory() as session:
+        record = session.get(TelegramMessage, record_id)
+
+    assert record is not None
+    assert record.status == TelegramMessageStatus.PENDING
+    assert record.attempt_count == 0
+    assert record.last_error is None

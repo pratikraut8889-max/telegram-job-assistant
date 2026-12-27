@@ -16,6 +16,7 @@ from app.config import settings
 from app.db.database import initialize_database
 from app.db.models import JobStatus
 from app.db.repository import JobRepository
+from app.db.telegram_repository import TelegramIngestionRepository
 from app.enrichment.service import JobEnrichmentService
 from app.services.manual_application_service import ManualApplicationService
 
@@ -64,6 +65,22 @@ def load_applications() -> pd.DataFrame:
         FROM application_attempts AS a
         LEFT JOIN jobs AS j ON j.id = a.job_id
         ORDER BY a.created_at DESC
+        """
+    )
+    with engine.connect() as conn:
+        return pd.read_sql(query, conn)
+
+
+def load_telegram_queue() -> pd.DataFrame:
+    query = text(
+        """
+        SELECT
+            id, source_channel, source_message_id, source_message_date,
+            status, attempt_count, next_retry_at, last_error,
+            source_url, source_text, captured_at, processed_at
+        FROM telegram_messages
+        ORDER BY captured_at DESC
+        LIMIT 200
         """
     )
     with engine.connect() as conn:
@@ -121,7 +138,9 @@ st.info(
 if st.button("🔄 Refresh inbox", type="secondary"):
     st.rerun()
 
-tab_inbox, tab_history, tab_logs = st.tabs(["📥 Job Inbox", "📨 Application History", "📜 Logs"])
+tab_inbox, tab_history, tab_collector, tab_logs = st.tabs(
+    ["📥 Job Inbox", "📨 Application History", "📡 Collector Health", "📜 Logs"]
+)
 
 with tab_inbox:
     jobs = load_jobs()
@@ -415,6 +434,90 @@ with tab_history:
             st.caption(f"Confirmed sent: {sent} · Dry runs (not sent): {dry_runs}")
     except Exception as exc:
         st.error(f"Could not load application history: {exc}")
+
+with tab_collector:
+    st.subheader("Telegram collector and processing queue")
+    try:
+        queue_repository = TelegramIngestionRepository()
+        queue_counts = queue_repository.get_queue_counts()
+        pending_count = queue_counts.get("pending", 0)
+        processing_count = queue_counts.get("processing", 0)
+        retry_count = queue_counts.get("retry", 0)
+        dead_letter_count = queue_counts.get("dead_letter", 0)
+        processed_count = queue_counts.get("processed", 0)
+        ignored_count = queue_counts.get("ignored", 0)
+
+        q1, q2, q3, q4, q5 = st.columns(5)
+        q1.metric("Pending", pending_count)
+        q2.metric("Processing", processing_count)
+        q3.metric("Waiting for retry", retry_count)
+        q4.metric("Dead letter", dead_letter_count)
+        q5.metric("Processed", processed_count)
+
+        queue = load_telegram_queue()
+        if queue.empty:
+            st.info("No Telegram messages have been captured yet.")
+        else:
+            display_columns = [
+                "id", "source_channel", "source_message_id", "source_message_date",
+                "status", "attempt_count", "next_retry_at", "last_error", "source_url",
+            ]
+            st.dataframe(
+                queue[display_columns],
+                width="stretch",
+                hide_index=True,
+                column_config={
+                    "id": st.column_config.NumberColumn("Queue ID", width="small"),
+                    "source_channel": st.column_config.TextColumn("Channel"),
+                    "source_message_id": st.column_config.TextColumn("Message ID"),
+                    "status": st.column_config.TextColumn("Queue status"),
+                    "source_url": st.column_config.LinkColumn("Original Telegram post"),
+                },
+            )
+
+            dead_letters = queue[
+                queue["status"].astype(str).str.lower() == "dead_letter"
+            ]
+            if not dead_letters.empty:
+                st.divider()
+                st.subheader("Failed messages that need attention")
+                dead_letter_labels = {
+                    int(row["id"]): (
+                        f"#{int(row['id'])} · {readable(row['source_channel'])} · "
+                        f"message {readable(row['source_message_id'])}"
+                    )
+                    for _, row in dead_letters.iterrows()
+                }
+                dead_letter_id = st.selectbox(
+                    "Choose a dead-letter message",
+                    options=list(dead_letter_labels.keys()),
+                    format_func=lambda value: dead_letter_labels[value],
+                    key="dead_letter_selection",
+                )
+                selected_dead = dead_letters.loc[
+                    dead_letters["id"] == dead_letter_id
+                ].iloc[0]
+                st.caption(f"Last error: {readable(selected_dead['last_error'])}")
+                with st.expander("Original message text"):
+                    st.text(readable(selected_dead["source_text"]))
+                if st.button(
+                    "↻ Retry this message",
+                    key=f"retry_dead_letter_{dead_letter_id}",
+                ):
+                    if queue_repository.retry_dead_letter(int(dead_letter_id)):
+                        st.success("Message returned to the pending queue.")
+                        st.rerun()
+                    else:
+                        st.warning("This message is no longer in the dead-letter state.")
+            elif dead_letter_count == 0:
+                st.success("No messages are currently in the dead-letter queue.")
+
+        st.caption(
+            f"Queue states: pending {pending_count} · retry {retry_count} · "
+            f"processed {processed_count} · ignored {ignored_count}"
+        )
+    except Exception as exc:
+        st.error(f"Could not load Telegram queue health: {exc}")
 
 with tab_logs:
     st.subheader("Application logs")

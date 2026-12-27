@@ -44,6 +44,7 @@ The current CI runs Python compilation and pytest. At the time this plan was add
 - [x] On later runs, resume with Telethon history reads newer than the checkpoint; retain the initial 48-hour backfill window.
 - [x] Register event handlers before calling Telethon catch-up so missed updates can be captured.
 - [x] Add a bounded queue worker, retry backoff, flood-wait handling, and operational logs.
+- [x] Expose queue counts, dead-letter details, and a manual retry control in the dashboard.
 - [x] Keep the original text, channel, message ID, message timestamp, and a Telegram source link for public channels.
 
 **Release gates:**

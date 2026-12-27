@@ -227,3 +227,24 @@ class TelegramIngestionRepository:
                 getattr(status, "value", str(status)): count
                 for status, count in rows
             }
+
+
+    def retry_dead_letter(self, record_id: int) -> bool:
+        """Manually return a dead-letter item to the pending queue."""
+        with get_session() as session:
+            record = session.get(TelegramMessage, record_id)
+            if record is None or record.status != TelegramMessageStatus.DEAD_LETTER:
+                return False
+            record.status = TelegramMessageStatus.PENDING
+            record.attempt_count = 0
+            record.next_retry_at = None
+            record.last_error = None
+            record.processed_at = None
+            record.updated_at = utc_now()
+            session.commit()
+            logger.info(
+                "Dead-letter Telegram message manually re-queued: channel=%s message_id=%s",
+                record.source_channel,
+                record.source_message_id,
+            )
+            return True
