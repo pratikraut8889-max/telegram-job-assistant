@@ -499,10 +499,17 @@ with tab_inbox:
                         "I opened this exact job listing and checked the employer, role, location, and application status.",
                         key=f"vacancy_ack_{selected_id}",
                     )
-                    confirm_vacancy = st.form_submit_button("Confirm exact vacancy", disabled=not vacancy_ack or not vacancy_url.strip())
+                    # Streamlit form values are sent to Python only when the form
+                    # is submitted. Do not disable this button based on values of
+                    # widgets inside the same form, or it can remain disabled forever.
+                    confirm_vacancy = st.form_submit_button("Confirm exact vacancy")
                 if confirm_vacancy:
-                    if not is_http_url(vacancy_url):
-                        st.error("Enter a valid HTTP or HTTPS vacancy URL.")
+                    if not vacancy_ack:
+                        st.error("Tick the confirmation checkbox after reviewing the exact job listing.")
+                    elif not vacancy_url.strip():
+                        st.error("Enter the exact role-specific vacancy URL.")
+                    elif not is_http_url(vacancy_url):
+                        st.error("Enter a valid absolute HTTP or HTTPS vacancy URL.")
                     else:
                         JobRepository().update(
                             int(selected_id),
