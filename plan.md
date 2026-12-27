@@ -41,7 +41,8 @@ The current CI runs Python compilation and pytest. At the time this plan was add
 - [x] Track attempts, next retry time, last error, and processed time.
 - [x] Recover in-flight work after a process crash by making interrupted processing records retryable.
 - [x] Maintain a per-channel last-completed-scan message ID. Commit the checkpoint only after the entire channel scan completes successfully.
-- [x] On later runs, resume with Telethon history reads newer than the checkpoint; retain the initial 48-hour backfill window.
+- [x] On later runs, resume with Telethon history reads newer than the checkpoint; retain a configurable initial backfill window (48 hours by default).
+- [x] Retry a channel scan after Telegram FloodWait, without advancing the checkpoint on an interrupted scan.
 - [x] Register event handlers before calling Telethon catch-up so missed updates can be captured.
 - [x] Add a bounded queue worker, retry backoff, flood-wait handling, and operational logs.
 - [x] Expose queue counts, dead-letter details, and a manual retry control in the dashboard.

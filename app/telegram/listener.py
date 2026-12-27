@@ -168,10 +168,14 @@ class TelegramJobListener:
     async def backfill_last_two_days(self) -> None:
         """Initial 48-hour backfill, then resume from the last completed channel scan."""
         now = datetime.now(timezone.utc)
-        since = now - timedelta(days=2)
+        since = now - timedelta(days=settings.telegram_initial_backfill_days)
         channels = settings.telegram_channel_list
 
-        logger.info("Starting Telegram backfill/resume for %s channel(s)", len(channels))
+        logger.info(
+            "Starting Telegram backfill/resume for %s channel(s); initial_window_days=%s",
+            len(channels),
+            settings.telegram_initial_backfill_days,
+        )
 
         for channel in channels:
             channel_key = normalize_channel_key(channel)
@@ -189,65 +193,75 @@ class TelegramJobListener:
                 checkpoint,
             )
 
-            try:
-                if checkpoint > 0:
-                    iterator = self.client.iter_messages(
-                        channel,
-                        limit=None,
-                        min_id=checkpoint,
-                        reverse=True,
-                    )
-                else:
-                    iterator = self.client.iter_messages(
-                        channel,
-                        limit=None,
-                    )
-
-                async for message in iterator:
-                    if not message.date:
-                        continue
-
-                    message_date = message.date
-                    if message_date.tzinfo is None:
-                        message_date = message_date.replace(tzinfo=timezone.utc)
-
-                    # First run is restricted to the configured initial window.
-                    # Subsequent runs use the saved message ID, not a rolling 48h window.
-                    if checkpoint == 0 and message_date < since:
-                        break
-
-                    scanned += 1
-                    max_scanned_id = max(max_scanned_id, int(message.id))
-
-                    if message.message and message.message.strip():
-                        await asyncio.to_thread(
-                            self.ingestion_repository.capture_message,
-                            channel_key,
-                            int(message.id),
-                            message.message,
-                            message.date,
-                            self._source_url(channel_key, int(message.id)),
+            # A FloodWait can interrupt a paged history read. Retry the same
+            # checkpoint after Telegram's requested wait; captured messages
+            # are idempotent, and the checkpoint is still not advanced early.
+            for scan_attempt in range(1, 4):
+                max_scanned_id = checkpoint
+                scanned = 0
+                try:
+                    if checkpoint > 0:
+                        iterator = self.client.iter_messages(
+                            channel,
+                            limit=None,
+                            min_id=checkpoint,
+                            reverse=True,
+                        )
+                    else:
+                        iterator = self.client.iter_messages(
+                            channel,
+                            limit=None,
                         )
 
-                    if settings.backfill_delay_seconds:
-                        await asyncio.sleep(settings.backfill_delay_seconds)
+                    async for message in iterator:
+                        if not message.date:
+                            continue
 
-                completed = True
+                        message_date = message.date
+                        if message_date.tzinfo is None:
+                            message_date = message_date.replace(tzinfo=timezone.utc)
 
-            except FloodWaitError as exc:
-                logger.warning(
-                    "Telegram FloodWait during scan of %s: %s seconds. "
-                    "Checkpoint will not advance; scan can safely resume.",
-                    channel_key,
-                    exc.seconds,
-                )
-                await asyncio.sleep(exc.seconds)
-            except Exception:
-                logger.exception(
-                    "Telegram channel scan failed: channel=%s. "
-                    "Checkpoint will not advance.",
-                    channel_key,
-                )
+                        # First run uses the configured initial window.
+                        # Later runs use the saved message ID, not a rolling time window.
+                        if checkpoint == 0 and message_date < since:
+                            break
+
+                        scanned += 1
+                        max_scanned_id = max(max_scanned_id, int(message.id))
+
+                        if message.message and message.message.strip():
+                            await asyncio.to_thread(
+                                self.ingestion_repository.capture_message,
+                                channel_key,
+                                int(message.id),
+                                message.message,
+                                message.date,
+                                self._source_url(channel_key, int(message.id)),
+                            )
+
+                        if settings.backfill_delay_seconds:
+                            await asyncio.sleep(settings.backfill_delay_seconds)
+
+                    completed = True
+                    break
+
+                except FloodWaitError as exc:
+                    logger.warning(
+                        "Telegram FloodWait during scan of %s (attempt %s/3): %s seconds. "
+                        "Checkpoint will not advance.",
+                        channel_key,
+                        scan_attempt,
+                        exc.seconds,
+                    )
+                    if scan_attempt < 3:
+                        await asyncio.sleep(exc.seconds)
+                except Exception:
+                    logger.exception(
+                        "Telegram channel scan failed: channel=%s. "
+                        "Checkpoint will not advance.",
+                        channel_key,
+                    )
+                    break
 
             if completed and max_scanned_id > 0:
                 await asyncio.to_thread(

@@ -46,6 +46,7 @@ class Settings(BaseSettings):
     telegram_session_name: str = "data/telegram_session"
     telegram_channels: str = ""
     backfill_delay_seconds: float = Field(default=3.0, ge=0)
+    telegram_initial_backfill_days: int = Field(default=2, ge=1, le=60)
     telegram_queue_poll_seconds: float = Field(default=10.0, ge=1)
     telegram_queue_batch_size: int = Field(default=10, ge=1, le=100)
     telegram_message_max_attempts: int = Field(default=8, ge=1, le=20)
